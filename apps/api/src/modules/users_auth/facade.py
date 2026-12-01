@@ -1,5 +1,6 @@
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -210,3 +211,36 @@ class UsersFacade:
             )
         ).scalar_one_or_none()
         return True if privacy is None else bool(privacy.allow_ai_memory)
+
+    async def user_exists(self, user_id: uuid.UUID) -> bool:
+        found = (
+            await self._session.execute(
+                select(User.id).where(
+                    User.id == user_id, User.deleted_at.is_(None), User.status == "ACTIVE"
+                )
+            )
+        ).scalar_one_or_none()
+        return found is not None
+
+    async def get_daily_new_followers(
+        self, creator_id: uuid.UUID, since_dt: datetime
+    ) -> dict[date, int]:
+        rows = (
+            (
+                await self._session.execute(
+                    select(UserFollow.created_at).where(
+                        UserFollow.following_id == creator_id,
+                        UserFollow.status == "ACCEPTED",
+                        UserFollow.created_at >= since_dt,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        counts: dict[date, int] = {}
+        for ts in rows:
+            utc_ts = ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts.astimezone(UTC)
+            d = utc_ts.date()
+            counts[d] = counts.get(d, 0) + 1
+        return counts

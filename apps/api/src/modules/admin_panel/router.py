@@ -1,13 +1,14 @@
+import contextlib
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import func, or_, select
+from fastapi import APIRouter, Body, Depends, Query, Request
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core_shared.config import get_settings
 from core_shared.database import generate_uuid7, get_db_session
-from core_shared.exceptions import ForbiddenError, NotFoundError
+from core_shared.exceptions import ConflictError, ForbiddenError, NotFoundError
 from core_shared.models import AuditLog, SystemConfig
 from core_shared.schemas import ApiResponse
 from core_shared.storage import StorageAdapter
@@ -16,7 +17,12 @@ from modules.admin_panel.schemas import (
     AdminAIOverviewOut,
     AdminDeleteReasonRequest,
     AdminOverviewOut,
+    AdminPayoutItemOut,
     AdminReportItemOut,
+    AdminResolvePayoutRequest,
+    AdminStorageCleanupOut,
+    AdminStorageCleanupRequest,
+    AdminStorageSummaryOut,
     AdminUpdateAIConfigRequest,
     AdminUserItemOut,
     AuditLogItemOut,
@@ -26,6 +32,7 @@ from modules.admin_panel.schemas import (
     UpdateUserStatusRequest,
 )
 from modules.ai_studio.models import AIPendingAction, AIUsageLog
+from modules.creator_economy.models import CreatorWallet, PayoutRequest, WalletLedgerEntry
 from modules.media_pipeline.models import MediaAsset
 from modules.social_feed.models import Comment, Post
 from modules.users_auth.dependencies import AuthenticatedUser, require_roles
@@ -348,47 +355,6 @@ async def admin_remove_post(
     return ApiResponse.ok({"removed": True})
 
 
-@router.post("/storage/cleanup", response_model=ApiResponse[dict[str, int]])
-async def admin_cleanup_expired_uploads(
-    request: Request,
-    actor: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
-    session: AsyncSession = Depends(get_db_session),
-) -> ApiResponse[dict[str, int]]:
-    now = datetime.now(UTC)
-    expired = (
-        (
-            await session.execute(
-                select(MediaAsset).where(
-                    MediaAsset.status.in_(("INITIATED", "UPLOADING", "FAILED")),
-                    MediaAsset.expires_at.is_not(None),
-                    MediaAsset.expires_at < now,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    storage = StorageAdapter()
-    cleaned = 0
-    for item in expired:
-        if item.quarantine_key:
-            storage.delete_object(storage.quarantine_bucket, item.quarantine_key)
-        item.status = "DELETED"
-        cleaned += 1
-    _write_audit(
-        session,
-        actor_id=actor.id,
-        action="STORAGE_CLEANUP",
-        target_type="MEDIA",
-        target_id="expired_quarantine",
-        diff_json={"cleaned_count": cleaned},
-        reason="Dọn tệp upload quá hạn trong vùng cách ly",
-        request=request,
-    )
-    await session.commit()
-    return ApiResponse.ok({"cleaned": cleaned})
-
-
 @router.get("/configs", response_model=ApiResponse[list[SystemConfigItemOut]])
 async def admin_list_configs(
     _: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
@@ -613,3 +579,210 @@ async def admin_update_ai_config(
     )
     await session.commit()
     return ApiResponse.ok(await _build_ai_overview(session))
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
+
+
+@router.get("/storage/summary", response_model=ApiResponse[AdminStorageSummaryOut])
+async def admin_storage_summary(
+    _: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[AdminStorageSummaryOut]:
+    now = datetime.now(UTC)
+    rows = (await session.execute(select(MediaAsset))).scalars().all()
+    by_status: dict[str, int] = {}
+    total_bytes = 0
+    stale_count = 0
+    stale_bytes = 0
+    for asset in rows:
+        by_status[asset.status] = by_status.get(asset.status, 0) + 1
+        sz = int(asset.processed_size_bytes or asset.size_bytes or 0)
+        total_bytes += sz
+        is_expired_upload = (
+            asset.status in {"INITIATED", "UPLOADING"}
+            and asset.expires_at is not None
+            and _ensure_utc(asset.expires_at) < now
+        )
+        if asset.status == "FAILED" or is_expired_upload:
+            stale_count += 1
+            stale_bytes += sz
+
+    return ApiResponse.ok(
+        AdminStorageSummaryOut(
+            total_assets=len(rows),
+            total_bytes=total_bytes,
+            by_status=by_status,
+            stale_orphan_count=stale_count,
+            stale_orphan_bytes=stale_bytes,
+        )
+    )
+
+
+@router.post("/storage/cleanup", response_model=ApiResponse[AdminStorageCleanupOut])
+async def admin_storage_cleanup(
+    request: Request,
+    payload: AdminStorageCleanupRequest = Body(default_factory=AdminStorageCleanupRequest),
+    actor: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[AdminStorageCleanupOut]:
+    now = datetime.now(UTC)
+    rows = (
+        (
+            await session.execute(
+                select(MediaAsset).where(
+                    MediaAsset.status.in_(("INITIATED", "UPLOADING", "FAILED"))
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    storage = StorageAdapter()
+    cleaned = 0
+    freed = 0
+    for asset in rows:
+        is_expired_upload = (
+            asset.status in {"INITIATED", "UPLOADING"}
+            and asset.expires_at is not None
+            and _ensure_utc(asset.expires_at) < now
+        )
+        should_clean = is_expired_upload or (payload.include_failed and asset.status == "FAILED")
+        if not should_clean:
+            continue
+        if asset.quarantine_key:
+            with contextlib.suppress(Exception):
+                storage.delete_object(storage.quarantine_bucket, asset.quarantine_key)
+        freed += int(asset.processed_size_bytes or asset.size_bytes or 0)
+        asset.status = "DELETED"
+        cleaned += 1
+
+    _write_audit(
+        session,
+        actor_id=actor.id,
+        action="STORAGE_CLEANUP",
+        target_type="STORAGE",
+        target_id="media_assets",
+        diff_json={"cleaned_count": cleaned, "freed_bytes": freed},
+        reason=payload.reason,
+        request=request,
+    )
+    await session.commit()
+    return ApiResponse.ok(
+        AdminStorageCleanupOut(cleaned=cleaned, cleaned_count=cleaned, freed_bytes=freed)
+    )
+
+
+@router.get("/payouts", response_model=ApiResponse[list[AdminPayoutItemOut]])
+async def admin_list_payouts(
+    status_filter: str | None = Query(default=None, alias="status"),
+    _: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[list[AdminPayoutItemOut]]:
+    stmt = select(PayoutRequest)
+    if status_filter:
+        stmt = stmt.where(PayoutRequest.status == status_filter)
+    rows = (
+        (await session.execute(stmt.order_by(PayoutRequest.created_at.desc()).limit(100)))
+        .scalars()
+        .all()
+    )
+    return ApiResponse.ok(
+        [
+            AdminPayoutItemOut(
+                id=p.id,
+                user_id=p.user_id,
+                amount=int(p.amount),
+                destination_info=p.destination_info,
+                status=p.status,
+                review_note=p.review_note,
+                created_at=p.created_at,
+                reviewed_at=p.reviewed_at,
+            )
+            for p in rows
+        ]
+    )
+
+
+@router.post("/payouts/{payout_id}/resolve", response_model=ApiResponse[AdminPayoutItemOut])
+async def admin_resolve_payout(
+    payout_id: uuid.UUID,
+    payload: AdminResolvePayoutRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[AdminPayoutItemOut]:
+    payout = (
+        await session.execute(select(PayoutRequest).where(PayoutRequest.id == payout_id))
+    ).scalar_one_or_none()
+    if payout is None:
+        raise NotFoundError(code="PAYOUT_NOT_FOUND", message="Không tìm thấy yêu cầu rút tiền.")
+    if payout.status != "PENDING":
+        raise ConflictError(
+            code="PAYOUT_ALREADY_RESOLVED", message="Yêu cầu rút tiền đã được xử lý trước đó."
+        )
+
+    now = datetime.now(UTC)
+    if payload.decision == "APPROVE":
+        await session.execute(
+            update(CreatorWallet)
+            .where(CreatorWallet.user_id == payout.user_id)
+            .values(pending_balance=CreatorWallet.pending_balance - payout.amount)
+        )
+        payout.status = "APPROVED"
+    else:
+        await session.execute(
+            update(CreatorWallet)
+            .where(CreatorWallet.user_id == payout.user_id)
+            .values(
+                pending_balance=CreatorWallet.pending_balance - payout.amount,
+                available_balance=CreatorWallet.available_balance + payout.amount,
+            )
+        )
+        refreshed = (
+            await session.execute(
+                select(CreatorWallet).where(CreatorWallet.user_id == payout.user_id)
+            )
+        ).scalar_one()
+        session.add(
+            WalletLedgerEntry(
+                id=generate_uuid7(),
+                wallet_user_id=payout.user_id,
+                entry_type="REFUND",
+                amount=int(payout.amount),
+                balance_after=int(refreshed.available_balance),
+                reference_id=payout.id,
+                note=f"Hoàn tiền yêu cầu rút tiền bị từ chối: {payload.review_note[:150]}",
+                idempotency_key=f"payout-refund:{payout.id}",
+            )
+        )
+        payout.status = "REJECTED"
+
+    payout.reviewed_by = actor.id
+    payout.review_note = payload.review_note
+    payout.reviewed_at = now
+
+    _write_audit(
+        session,
+        actor_id=actor.id,
+        action=f"PAYOUT_{payload.decision}",
+        target_type="PAYOUT",
+        target_id=str(payout.id),
+        diff_json={"amount": int(payout.amount), "user_id": str(payout.user_id)},
+        reason=payload.review_note,
+        request=request,
+    )
+    await session.commit()
+    return ApiResponse.ok(
+        AdminPayoutItemOut(
+            id=payout.id,
+            user_id=payout.user_id,
+            amount=int(payout.amount),
+            destination_info=payout.destination_info,
+            status=payout.status,
+            review_note=payout.review_note,
+            created_at=payout.created_at,
+            reviewed_at=payout.reviewed_at,
+        )
+    )

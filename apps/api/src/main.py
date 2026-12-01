@@ -18,6 +18,7 @@ from core_shared.security import RequestContextMiddleware, SecurityHeadersMiddle
 from core_shared.ws_manager import ws_manager
 from modules.admin_panel.router import router as admin_router
 from modules.ai_studio.router import router as ai_router
+from modules.creator_economy.router import router as creator_router
 from modules.media_pipeline.router import router as media_router
 from modules.messaging.router import router as messaging_router
 from modules.messaging.ws_router import ws_router
@@ -114,6 +115,7 @@ def create_app() -> FastAPI:
     app.include_router(messaging_router, prefix=settings.api_prefix)
     app.include_router(notifications_router, prefix=settings.api_prefix)
     app.include_router(ai_router, prefix=settings.api_prefix)
+    app.include_router(creator_router, prefix=settings.api_prefix)
     app.include_router(admin_router, prefix=settings.api_prefix)
     app.include_router(ws_router)
 

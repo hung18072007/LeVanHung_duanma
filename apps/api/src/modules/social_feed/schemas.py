@@ -16,6 +16,7 @@ class CreatePostRequest(BaseModel):
     caption: str = Field(default="", max_length=2200)
     visibility: Literal["PUBLIC", "FOLLOWERS", "PRIVATE"] = "PUBLIC"
     allow_comments: bool = True
+    is_sponsored: bool = False
     media_items: list[PostMediaInput] = Field(default_factory=list, max_length=10)
 
 
@@ -47,6 +48,7 @@ class PostOut(BaseModel):
     caption: str
     visibility: str
     allow_comments: bool
+    is_sponsored: bool = False
     views_count: int
     likes_count: int
     comments_count: int

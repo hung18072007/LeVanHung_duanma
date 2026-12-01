@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BadgeDollarSign,
   Bell,
   Compass,
   Home,
@@ -14,7 +15,15 @@ import Link from "next/link";
 import { cn } from "@/lib/utils";
 
 export interface AppShellProps {
-  activeNav?: "feed" | "explore" | "create" | "messages" | "notifications" | "profile" | "ai";
+  activeNav?:
+    | "feed"
+    | "explore"
+    | "create"
+    | "creator"
+    | "messages"
+    | "notifications"
+    | "profile"
+    | "ai";
   rightPanel?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -23,6 +32,7 @@ const DESKTOP_NAV = [
   { id: "feed", label: "Trang chủ", href: "/feed", icon: Home },
   { id: "explore", label: "Khám phá", href: "/explore", icon: Compass },
   { id: "ai", label: "AI Studio", href: "/ai/studio", icon: Sparkles },
+  { id: "creator", label: "Creator Hub", href: "/creator", icon: BadgeDollarSign },
   { id: "messages", label: "Tin nhắn", href: "/messages", icon: MessageCircle },
   { id: "notifications", label: "Thông báo", href: "/notifications", icon: Bell },
   { id: "profile", label: "Hồ sơ", href: "/profile", icon: User },

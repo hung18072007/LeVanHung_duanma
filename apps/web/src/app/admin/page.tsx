@@ -1,6 +1,16 @@
 "use client";
 
-import { Bot, Check, Power, ShieldAlert, Sliders, Users } from "lucide-react";
+import {
+  Bot,
+  Check,
+  Coins,
+  HardDrive,
+  Power,
+  ShieldAlert,
+  Sliders,
+  Trash2,
+  Users,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { AppShell } from "@/components/shell/AppShell";
@@ -50,9 +60,28 @@ interface AdminAIOverview {
   by_agent: Record<string, number>;
 }
 
+interface AdminStorageSummary {
+  total_assets: number;
+  total_bytes: number;
+  by_status: Record<string, number>;
+  stale_orphan_count: number;
+  stale_orphan_bytes: number;
+}
+
+interface AdminPayoutItem {
+  id: string;
+  user_id: string;
+  amount: number;
+  destination_info: string;
+  status: string;
+  created_at: string;
+}
+
 export default function AdminDashboardPage() {
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [aiOverview, setAiOverview] = useState<AdminAIOverview | null>(null);
+  const [storageSummary, setStorageSummary] = useState<AdminStorageSummary | null>(null);
+  const [payouts, setPayouts] = useState<AdminPayoutItem[]>([]);
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [configs, setConfigs] = useState<ConfigItem[]>([]);
   const [audits, setAudits] = useState<AuditItem[]>([]);
@@ -60,12 +89,14 @@ export default function AdminDashboardPage() {
 
   const loadAdminData = useCallback(async () => {
     setError(null);
-    const [ov, rep, cfg, aud, aiOv] = await Promise.all([
+    const [ov, rep, cfg, aud, aiOv, stSum, payRes] = await Promise.all([
       apiFetch<AdminOverview>("/admin/stats/overview"),
       apiFetch<ReportItem[]>("/admin/reports?status=OPEN"),
       apiFetch<ConfigItem[]>("/admin/configs"),
       apiFetch<AuditItem[]>("/admin/audit-logs?limit=20"),
       apiFetch<AdminAIOverview>("/admin/ai/overview"),
+      apiFetch<AdminStorageSummary>("/admin/storage/summary"),
+      apiFetch<AdminPayoutItem[]>("/admin/payouts?status=PENDING"),
     ]);
     if (!ov.success) {
       setError(ov.error?.message || "Bạn cần quyền Moderator/Admin để truy cập.");
@@ -73,6 +104,8 @@ export default function AdminDashboardPage() {
     }
     setOverview(ov.data);
     setAiOverview(aiOv.data ?? null);
+    setStorageSummary(stSum.data ?? null);
+    setPayouts(payRes.data ?? []);
     setReports(rep.data ?? []);
     setConfigs(cfg.data ?? []);
     setAudits(aud.data ?? []);
@@ -100,6 +133,26 @@ export default function AdminDashboardPage() {
       body: JSON.stringify({
         enabled: !aiOverview.ai_enabled,
         reason: !aiOverview.ai_enabled ? "Bật lại hệ thống AI" : "Tạm tắt khẩn cấp AI",
+      }),
+    });
+    void loadAdminData();
+  };
+
+  const cleanupStorage = async () => {
+    await apiFetch("/admin/storage/cleanup", {
+      method: "POST",
+      body: JSON.stringify({ include_failed: true, reason: "Dọn dẹp từ Admin Dashboard" }),
+    });
+    void loadAdminData();
+  };
+
+  const resolvePayout = async (payoutId: string, decision: "APPROVE" | "REJECT") => {
+    await apiFetch(`/admin/payouts/${payoutId}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({
+        decision,
+        review_note:
+          decision === "APPROVE" ? "Đã giải ngân qua Admin Panel" : "Từ chối & hoàn tiền vào ví",
       }),
     });
     void loadAdminData();
@@ -172,6 +225,62 @@ export default function AdminDashboardPage() {
                 </Button>
               </section>
             )}
+
+            <div className="grid gap-6 lg:grid-cols-2">
+              {storageSummary && (
+                <section className="rounded-3xl border vyro-border bg-surface p-5 flex items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <h2 className="font-display text-base font-semibold flex items-center gap-2">
+                      <HardDrive className="h-4 w-4 text-brand-pulse" />
+                      Quản lý Storage &amp; File mồ côi
+                    </h2>
+                    <p className="text-xs text-ink-secondary font-mono">
+                      Tổng: {storageSummary.total_assets} tệp ({(storageSummary.total_bytes / 1024 / 1024).toFixed(2)} MB) •
+                      Rác chờ dọn: {storageSummary.stale_orphan_count}
+                    </p>
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={() => void cleanupStorage()}>
+                    <Trash2 className="h-3.5 w-3.5" /> Dọn file rác
+                  </Button>
+                </section>
+              )}
+
+              <section className="rounded-3xl border vyro-border bg-surface p-5 space-y-3">
+                <h2 className="font-display text-base font-semibold flex items-center gap-2">
+                  <Coins className="h-4 w-4 text-amber-400" />
+                  Duyệt Rút tiền Creator ({payouts.length})
+                </h2>
+                {payouts.length === 0 ? (
+                  <p className="text-xs text-ink-secondary">Không có yêu cầu rút tiền chờ duyệt.</p>
+                ) : (
+                  payouts.map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between gap-3 rounded-2xl border vyro-border bg-elevated p-3 text-xs"
+                    >
+                      <div>
+                        <p className="font-mono font-semibold text-amber-300">
+                          {p.amount.toLocaleString("vi-VN")} ₫
+                        </p>
+                        <p className="text-ink-secondary">{p.destination_info}</p>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button size="sm" onClick={() => void resolvePayout(p.id, "APPROVE")}>
+                          Duyệt
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => void resolvePayout(p.id, "REJECT")}
+                        >
+                          Từ chối
+                        </Button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </section>
+            </div>
 
             <div className="grid gap-6 lg:grid-cols-2">
               <section className="rounded-3xl border vyro-border bg-surface p-5 space-y-3">

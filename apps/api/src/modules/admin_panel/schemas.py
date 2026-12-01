@@ -91,3 +91,38 @@ class AdminUpdateAIConfigRequest(BaseModel):
     enabled: bool | None = None
     daily_request_limit: int | None = Field(default=None, ge=1, le=5000)
     reason: str = Field(min_length=3, max_length=500)
+
+
+class AdminStorageSummaryOut(BaseModel):
+    total_assets: int
+    total_bytes: int
+    by_status: dict[str, int]
+    stale_orphan_count: int
+    stale_orphan_bytes: int
+
+
+class AdminStorageCleanupRequest(BaseModel):
+    include_failed: bool = True
+    reason: str = Field(default="Dọn dẹp tệp media quá hạn/lỗi", min_length=3, max_length=300)
+
+
+class AdminStorageCleanupOut(BaseModel):
+    cleaned: int
+    cleaned_count: int
+    freed_bytes: int
+
+
+class AdminPayoutItemOut(BaseModel):
+    id: uuid.UUID
+    user_id: uuid.UUID
+    amount: int
+    destination_info: str
+    status: str
+    review_note: str | None = None
+    created_at: datetime
+    reviewed_at: datetime | None = None
+
+
+class AdminResolvePayoutRequest(BaseModel):
+    decision: Literal["APPROVE", "REJECT"]
+    review_note: str = Field(min_length=3, max_length=300)

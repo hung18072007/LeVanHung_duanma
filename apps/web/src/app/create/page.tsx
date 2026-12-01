@@ -48,6 +48,7 @@ export default function CreatePostPage() {
   const [caption, setCaption] = useState("");
   const [visibility, setVisibility] = useState<"PUBLIC" | "FOLLOWERS" | "PRIVATE">("PUBLIC");
   const [allowComments, setAllowComments] = useState(true);
+  const [isSponsored, setIsSponsored] = useState(false);
   const [uploads, setUploads] = useState<UploadedMediaItem[]>([]);
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
@@ -211,6 +212,7 @@ export default function CreatePostPage() {
           caption,
           visibility,
           allow_comments: allowComments,
+          is_sponsored: isSponsored,
           media_items:
             postType === "TEXT"
               ? []
@@ -445,6 +447,16 @@ export default function CreatePostPage() {
                 <span>Cho phép bình luận</span>
               </label>
             </div>
+
+            <label className="flex items-center gap-2.5 text-xs text-ink-secondary cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isSponsored}
+                onChange={(e) => setIsSponsored(e.target.checked)}
+                className="h-4 w-4 accent-amber-400"
+              />
+              <span>Gắn nhãn nội dung Tài trợ / Quảng cáo</span>
+            </label>
 
             {error && (
               <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
