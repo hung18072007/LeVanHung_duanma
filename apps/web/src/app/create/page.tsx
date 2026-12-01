@@ -1,17 +1,22 @@
 "use client";
 
 import {
+  ArrowDown,
+  ArrowUp,
   Camera,
   CheckCircle2,
   Clapperboard,
   FileText,
   Film,
   ImagePlus,
+  Layers,
   Loader2,
   Pause,
   Play,
+  Save,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Upload,
 } from "lucide-react";
 import Link from "next/link";
@@ -29,6 +34,7 @@ import {
   type PublicMediaLimits,
 } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-store";
+import { moveArrayItem } from "@/lib/social-helpers";
 import { consumeCreateHandoff } from "@/lib/studio-drafts";
 
 interface UploadedMediaItem {
@@ -44,12 +50,13 @@ export default function CreatePostPage() {
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
   const [limits, setLimits] = useState<PublicMediaLimits | null>(null);
-  const [postType, setPostType] = useState<"VIDEO" | "IMAGE" | "TEXT">("VIDEO");
+  const [postType, setPostType] = useState<"VIDEO" | "IMAGE" | "TEXT" | "MIXED">("VIDEO");
   const [caption, setCaption] = useState("");
   const [visibility, setVisibility] = useState<"PUBLIC" | "FOLLOWERS" | "PRIVATE">("PUBLIC");
   const [allowComments, setAllowComments] = useState(true);
   const [isSponsored, setIsSponsored] = useState(false);
   const [uploads, setUploads] = useState<UploadedMediaItem[]>([]);
+  const [drafts, setDrafts] = useState<PostOut[]>([]);
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
   const [publishing, setPublishing] = useState(false);
@@ -74,6 +81,13 @@ export default function CreatePostPage() {
       ]);
     }
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    void apiFetch<PostOut[]>("/users/me/drafts?limit=10").then((res) => {
+      if (res.success && res.data) setDrafts(res.data);
+    });
+  }, [user]);
 
   const togglePause = () => {
     pausedRef.current = !pausedRef.current;
@@ -196,21 +210,36 @@ export default function CreatePostPage() {
       for (const f of sliced) {
         await uploadSingleFile(f, "IMAGE");
       }
+    } else if (postType === "MIXED") {
+      const sliced = files.slice(0, 10 - uploads.length);
+      for (const f of sliced) {
+        const kind: "VIDEO" | "IMAGE" = f.type.startsWith("video/") ? "VIDEO" : "IMAGE";
+        await uploadSingleFile(f, kind);
+      }
     }
   };
 
-  const handlePublish = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitPost = async (targetStatus: "PUBLISHED" | "DRAFT") => {
+    if (publishing) return;
     setError(null);
+    const readyItems = uploads.filter((u) => u.status === "READY");
+    if (postType === "TEXT" && !caption.trim()) {
+      setError("Bài viết văn bản không được để trống.");
+      return;
+    }
+    if ((postType === "VIDEO" || postType === "IMAGE") && readyItems.length === 0) {
+      setError("Vui lòng hoàn tất tải lên media trước khi đăng.");
+      return;
+    }
     setPublishing(true);
     try {
-      const readyItems = uploads.filter((u) => u.status === "READY");
       const res = await apiFetch<PostOut>("/posts", {
         method: "POST",
         body: JSON.stringify({
           post_type: postType,
           caption,
           visibility,
+          status: targetStatus,
           allow_comments: allowComments,
           is_sponsored: isSponsored,
           media_items:
@@ -220,13 +249,26 @@ export default function CreatePostPage() {
         }),
       });
       if (!res.success || !res.data) {
-        setError(res.error?.message || "Không thể đăng bài.");
+        setError(res.error?.message || "Không thể lưu/xuất bản bài viết.");
         return;
       }
-      router.push(`/post/${res.data.id}`);
+      if (targetStatus === "DRAFT") {
+        setDrafts((prev) => [res.data!, ...prev]);
+        setCaption("");
+        setUploads([]);
+      } else {
+        router.push(`/post/${res.data.id}`);
+      }
+    } catch {
+      setError("Lỗi mạng. Nội dung của bạn vẫn được giữ nguyên để thử lại.");
     } finally {
       setPublishing(false);
     }
+  };
+
+  const handlePublish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitPost("PUBLISHED");
   };
 
   if (!authLoading && !user) {
@@ -271,6 +313,7 @@ export default function CreatePostPage() {
             [
               ["VIDEO", "Video ngắn", Film],
               ["IMAGE", "Hình ảnh", ImagePlus],
+              ["MIXED", "Kết hợp", Layers],
               ["TEXT", "Văn bản", FileText],
             ] as const
           ).map(([t, label, Icon]) => (
@@ -298,21 +341,27 @@ export default function CreatePostPage() {
               <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed vyro-border p-8 text-center cursor-pointer hover:border-brand-indigo/60">
                 <Upload className="h-8 w-8 text-brand-pulse" />
                 <span className="mt-3 text-sm font-medium">
-                  {postType === "VIDEO" ? "Chọn Video (MP4, MOV, WebM)" : "Chọn 1–10 Ảnh (JPG, PNG, WEBP)"}
+                  {postType === "VIDEO"
+                    ? "Chọn Video (MP4, MOV, WebM)"
+                    : postType === "MIXED"
+                    ? "Chọn Ảnh & Video kết hợp (Tối đa 10)"
+                    : "Chọn 1–10 Ảnh (JPG, PNG, WEBP)"}
                 </span>
                 <span className="mt-1 font-mono text-xs text-ink-secondary">
                   {postType === "VIDEO"
                     ? `Tối đa ${limits?.video_max_size_mb ?? 250}MB • ${limits?.video_max_duration_sec ?? 180}s • ${limits?.video_max_height ?? 1080}p`
-                    : `Tối đa ${limits?.image_max_size_mb ?? 20}MB/ảnh • ${limits?.image_max_per_post ?? 10} ảnh`}
+                    : `Tối đa ${limits?.image_max_size_mb ?? 20}MB/ảnh • ${limits?.image_max_per_post ?? 10} tệp`}
                 </span>
                 <input
                   type="file"
                   accept={
                     postType === "VIDEO"
                       ? "video/mp4,video/quicktime,video/webm"
+                      : postType === "MIXED"
+                      ? "image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm"
                       : "image/jpeg,image/png,image/webp"
                   }
-                  multiple={postType === "IMAGE"}
+                  multiple={postType === "IMAGE" || postType === "MIXED"}
                   onChange={handleFileChange}
                   className="hidden"
                 />
@@ -321,7 +370,7 @@ export default function CreatePostPage() {
               {uploads.length > 0 && (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs text-ink-secondary">Tiến trình Chunk Upload &amp; Xử lý</span>
+                    <span className="text-xs text-ink-secondary">Tiến trình Chunk Upload &amp; Sắp xếp</span>
                     <button
                       type="button"
                       onClick={togglePause}
@@ -331,18 +380,52 @@ export default function CreatePostPage() {
                       {paused ? "Tiếp tục" : "Tạm dừng"}
                     </button>
                   </div>
-                  {uploads.map((u) => (
+                  {uploads.map((u, idx) => (
                     <div key={u.mediaId} className="rounded-xl border vyro-border bg-elevated p-3 space-y-2">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="truncate font-medium">{u.localName}</span>
-                        <span className="inline-flex items-center gap-1 font-mono">
-                          {u.status === "READY" ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-green-400" />
-                          ) : (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-pulse" />
-                          )}
-                          {u.status} ({u.progressPct}%)
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="truncate font-medium">
+                          #{idx + 1} · {u.localName}
                         </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {idx > 0 && (
+                            <button
+                              type="button"
+                              aria-label="Di chuyển lên"
+                              onClick={() => setUploads((prev) => moveArrayItem(prev, idx, idx - 1))}
+                              className="rounded p-1 hover:bg-surface"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {idx < uploads.length - 1 && (
+                            <button
+                              type="button"
+                              aria-label="Di chuyển xuống"
+                              onClick={() => setUploads((prev) => moveArrayItem(prev, idx, idx + 1))}
+                              className="rounded p-1 hover:bg-surface"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="Xóa media"
+                            onClick={() =>
+                              setUploads((prev) => prev.filter((item) => item.mediaId !== u.mediaId))
+                            }
+                            className="rounded p-1 text-red-400 hover:bg-red-500/10"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="inline-flex items-center gap-1 font-mono ml-1">
+                            {u.status === "READY" ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-green-400" />
+                            ) : (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-pulse" />
+                            )}
+                            {u.progressPct}%
+                          </span>
+                        </div>
                       </div>
                       <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
                         <div
@@ -464,18 +547,66 @@ export default function CreatePostPage() {
               </div>
             )}
 
-            <Button
-              type="submit"
-              loading={publishing}
-              disabled={
-                postType !== "TEXT" && !uploads.some((u) => u.status === "READY")
-              }
-              className="w-full"
-            >
-              Xuất bản bài đăng
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => router.back()}
+              >
+                Hủy
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={publishing}
+                onClick={() => void submitPost("DRAFT")}
+              >
+                <Save className="h-4 w-4" /> Lưu nháp
+              </Button>
+              <Button
+                type="submit"
+                loading={publishing}
+                disabled={
+                  postType !== "TEXT" && !uploads.some((u) => u.status === "READY")
+                }
+                className="flex-1"
+              >
+                Xuất bản bài đăng
+              </Button>
+            </div>
           </div>
         </form>
+
+        {drafts.length > 0 && (
+          <div className="rounded-3xl border vyro-border bg-surface p-5 space-y-3">
+            <h2 className="font-display text-sm font-semibold">Bản nháp đã lưu ({drafts.length})</h2>
+            <div className="space-y-2">
+              {drafts.map((d) => (
+                <div
+                  key={d.id}
+                  className="flex items-center justify-between gap-3 rounded-2xl border vyro-border bg-elevated px-4 py-3 text-xs"
+                >
+                  <p className="truncate text-ink-primary">{d.caption || "(Bản nháp media)"}</p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      const pub = await apiFetch<PostOut>(`/posts/${d.id}`, {
+                        method: "PATCH",
+                        body: JSON.stringify({ status: "PUBLISHED" }),
+                      });
+                      if (pub.success && pub.data) {
+                        router.push(`/post/${pub.data.id}`);
+                      }
+                    }}
+                  >
+                    Xuất bản ngay
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </AppShell>
   );

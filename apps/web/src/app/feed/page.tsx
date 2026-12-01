@@ -1,12 +1,13 @@
 "use client";
 
-import { Copy, RefreshCw, Search, Send } from "lucide-react";
+import { Copy, PlusCircle, RefreshCw, Search, Send, UserPlus } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
 import { EmptyState, ErrorState } from "@/components/feedback/States";
 import { PostCard } from "@/components/feed/PostCard";
 import { AppShell } from "@/components/shell/AppShell";
+import { Avatar } from "@/components/ui/Avatar";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -15,19 +16,20 @@ import { FeedCardSkeleton } from "@/components/ui/Skeleton";
 import { Tabs } from "@/components/ui/Tabs";
 import { useToast } from "@/components/ui/Toast";
 import {
+  type FeedTab,
+  useFeed,
+  useFollowUser,
+  usePostInteractions,
+  useSuggestedUsers,
+  useTrendingHashtags,
+} from "@/hooks/useSocialFeed";
+import {
   apiFetch,
   type CommentOut,
-  type HashtagOut,
   type InteractionCountOut,
   type PostOut,
 } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-store";
-
-interface RecommendationFeedOut {
-  personalized: boolean;
-  signal_count: number;
-  items: { post: PostOut; relevance_score: number; match_reason: string }[];
-}
 
 const FEED_TABS = [
   { id: "for-you", label: "Cho bạn" },
@@ -39,15 +41,32 @@ const FEED_TABS = [
 export default function FeedPage() {
   const { user } = useAuth();
   const { showToast } = useToast();
-  const [tab, setTab] = useState<"for-you" | "recommended" | "following" | "trending">("for-you");
-  const [posts, setPosts] = useState<PostOut[]>([]);
-  const [recMeta, setRecMeta] = useState<{ personalized: boolean; signals: number } | null>(null);
-  const [trending, setTrending] = useState<HashtagOut[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<FeedTab>("for-you");
+  const {
+    posts,
+    setPosts,
+    loading,
+    loadingMore,
+    error,
+    hasMore,
+    recMeta,
+    reload: loadFeed,
+    loadMore,
+  } = useFeed(tab);
+  const { hashtags: trending } = useTrendingHashtags(8);
+  const { suggestions, setSuggestions } = useSuggestedUsers(5);
+  const { followUser, busyUserIds } = useFollowUser();
+  const { toggleLike, toggleBookmark } = usePostInteractions(setPosts, (msg) =>
+    showToast({ title: msg, variant: "error" })
+  );
+
   const [muted, setMuted] = useState(true);
   const [activePostId, setActivePostId] = useState<string | null>(null);
   const [sharePost, setSharePost] = useState<PostOut | null>(null);
+
+  // Quick Text Composer State
+  const [quickText, setQuickText] = useState("");
+  const [quickPublishing, setQuickPublishing] = useState(false);
 
   // Comments Drawer State
   const [commentPost, setCommentPost] = useState<PostOut | null>(null);
@@ -55,101 +74,57 @@ export default function FeedPage() {
   const [commentText, setCommentText] = useState("");
   const [commentLoading, setCommentLoading] = useState(false);
 
-  const loadFeed = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const handleQuickPost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !quickText.trim() || quickPublishing) return;
+    setQuickPublishing(true);
     try {
-      const trendPromise = apiFetch<HashtagOut[]>("/hashtags/trending?limit=8");
-      if (tab === "recommended") {
-        const [recRes, trendRes] = await Promise.all([
-          apiFetch<RecommendationFeedOut>("/recommendations/for-you?limit=15"),
-          trendPromise,
-        ]);
-        if (!recRes.success || !recRes.data) {
-          setError(recRes.error?.message || "Không thể tải gợi ý Two-Tower.");
-          setPosts([]);
-        } else {
-          const recPosts = recRes.data.items.map((it) => it.post);
-          setPosts(recPosts);
-          setActivePostId(recPosts[0]?.id ?? null);
-          setRecMeta({
-            personalized: recRes.data.personalized,
-            signals: recRes.data.signal_count,
-          });
-        }
-        if (trendRes.success && trendRes.data) setTrending(trendRes.data);
+      const res = await apiFetch<PostOut>("/posts", {
+        method: "POST",
+        body: JSON.stringify({
+          post_type: "TEXT",
+          caption: quickText.trim(),
+          visibility: "PUBLIC",
+          allow_comments: true,
+        }),
+      });
+      if (!res.success || !res.data) {
+        showToast({ title: res.error?.message || "Không thể đăng bài.", variant: "error" });
         return;
       }
-
-      setRecMeta(null);
-      const endpoint = tab === "following" ? "/feed/following?limit=15" : "/feed/for-you?limit=24";
-      const [feedRes, trendRes] = await Promise.all([
-        apiFetch<PostOut[]>(endpoint),
-        trendPromise,
-      ]);
-      if (!feedRes.success || !feedRes.data) {
-        setError(feedRes.error?.message || "Không thể tải bảng tin.");
-        setPosts([]);
-      } else {
-        const list =
-          tab === "trending"
-            ? [...feedRes.data].sort(
-                (a, b) =>
-                  b.views_count + b.likes_count * 2 - (a.views_count + a.likes_count * 2)
-              )
-            : feedRes.data;
-        setPosts(list);
-        setActivePostId(list[0]?.id ?? null);
-      }
-      if (trendRes.success && trendRes.data) {
-        setTrending(trendRes.data);
-      }
-    } catch {
-      setError("Lỗi kết nối máy chủ khi tải bảng tin.");
+      setQuickText("");
+      setPosts((prev) => [res.data!, ...prev]);
+      showToast({ title: "Đã xuất bản bài viết mới", variant: "success" });
     } finally {
-      setLoading(false);
-    }
-  }, [tab]);
-
-  useEffect(() => {
-    void loadFeed();
-  }, [loadFeed]);
-
-  const handleLike = async (post: PostOut) => {
-    if (!user) return;
-    const nextLike = !post.is_liked;
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === post.id
-          ? { ...p, is_liked: nextLike, likes_count: Math.max(0, p.likes_count + (nextLike ? 1 : -1)) }
-          : p
-      )
-    );
-    const res = await apiFetch<InteractionCountOut>(`/posts/${post.id}/like`, {
-      method: nextLike ? "POST" : "DELETE",
-    });
-    if (res.success && res.data) {
-      setPosts((prev) =>
-        prev.map((p) => (p.id === post.id ? { ...p, likes_count: res.data!.count } : p))
-      );
+      setQuickPublishing(false);
     }
   };
 
-  const handleBookmark = async (post: PostOut) => {
+  const handleFollowSuggestion = async (targetId: string) => {
     if (!user) return;
-    const nextSave = !post.is_bookmarked;
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === post.id
-          ? {
-              ...p,
-              is_bookmarked: nextSave,
-              bookmarks_count: Math.max(0, p.bookmarks_count + (nextSave ? 1 : -1)),
-            }
-          : p
-      )
-    );
-    await apiFetch(`/posts/${post.id}/bookmark`, { method: nextSave ? "POST" : "DELETE" });
+    const res = await followUser(targetId, false);
+    if (res.success) {
+      setSuggestions((prev) => prev.filter((u) => u.id !== targetId));
+      showToast({ title: "Đã theo dõi tài khoản", variant: "success" });
+    }
+  };
+
+  const handleDeletePost = async (post: PostOut) => {
+    const res = await apiFetch(`/posts/${post.id}`, { method: "DELETE" });
+    if (res.success) {
+      setPosts((prev) => prev.filter((p) => p.id !== post.id));
+      showToast({ title: "Đã xóa bài viết", variant: "success" });
+    }
+  };
+
+  const handleReportPost = async (post: PostOut) => {
+    const res = await apiFetch(`/posts/${post.id}/report`, {
+      method: "POST",
+      body: JSON.stringify({ reason_code: "SPAM", description: "Báo cáo từ bảng tin" }),
+    });
+    if (res.success) {
+      showToast({ title: "Đã gửi báo cáo bài viết", variant: "success" });
+    }
   };
 
   const handleShare = async (post: PostOut) => {
@@ -220,6 +195,35 @@ export default function FeedPage() {
         <span>Tìm tài khoản, video, #tag...</span>
       </Link>
 
+      {suggestions.length > 0 && (
+        <div className="rounded-2xl border vyro-border bg-surface p-4 space-y-3">
+          <h2 className="font-display text-sm font-semibold">Gợi ý theo dõi</h2>
+          <ul className="space-y-2.5">
+            {suggestions.map((acc) => (
+              <li key={acc.id} className="flex items-center justify-between gap-2 text-xs">
+                <Link href={`/u/${acc.username}`} className="flex items-center gap-2 min-w-0">
+                  <Avatar name={acc.display_name} src={acc.avatar_url} size="sm" />
+                  <div className="min-w-0">
+                    <p className="font-semibold truncate">{acc.display_name}</p>
+                    <p className="text-ink-secondary truncate">@{acc.username}</p>
+                  </div>
+                </Link>
+                {user && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={Boolean(busyUserIds[acc.id])}
+                    onClick={() => void handleFollowSuggestion(acc.id)}
+                  >
+                    <UserPlus className="h-3.5 w-3.5" /> Theo dõi
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="rounded-2xl border vyro-border bg-surface p-4">
         <h2 className="font-display text-sm font-semibold">Hashtag xu hướng</h2>
         {trending.length === 0 ? (
@@ -229,7 +233,7 @@ export default function FeedPage() {
             {trending.map((t) => (
               <li key={t.tag} className="flex items-center justify-between text-xs">
                 <Link
-                  href={`/explore?tag=${encodeURIComponent(t.tag)}`}
+                  href={`/hashtag/${encodeURIComponent(t.tag)}`}
                   className="font-medium text-brand-pulse hover:underline"
                 >
                   #{t.display_tag}
@@ -245,9 +249,9 @@ export default function FeedPage() {
 
   return (
     <AppShell activeNav="feed" rightPanel={rightPanel}>
-      <div className="mx-auto max-w-xl px-4 py-5">
+      <div className="mx-auto max-w-xl px-4 py-5 space-y-5">
         {/* Top Sticky Tab Switcher */}
-        <div className="sticky top-0 z-30 mb-5 flex items-center justify-between gap-2 rounded-2xl border vyro-border vyro-glass px-2.5 py-2">
+        <div className="sticky top-0 z-30 flex items-center justify-between gap-2 rounded-2xl border vyro-border vyro-glass px-2.5 py-2">
           <Tabs
             items={FEED_TABS}
             active={tab}
@@ -275,9 +279,45 @@ export default function FeedPage() {
           </div>
         </div>
 
+        {/* Quick Post Composer */}
+        {user && (
+          <form
+            onSubmit={handleQuickPost}
+            className="rounded-3xl border vyro-border bg-surface p-4 space-y-3"
+          >
+            <div className="flex items-center gap-3">
+              <Avatar name={user.display_name} src={user.avatar_url} size="sm" />
+              <input
+                type="text"
+                maxLength={2200}
+                placeholder={`Bạn đang nghĩ gì, ${user.display_name}? Dùng #hashtag...`}
+                value={quickText}
+                onChange={(e) => setQuickText(e.target.value)}
+                className="flex-1 rounded-xl border vyro-border bg-elevated px-3.5 py-2 text-sm text-ink-primary placeholder:text-ink-secondary/60 focus:border-brand-indigo focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <Link
+                href="/create"
+                className="inline-flex items-center gap-1.5 text-xs text-brand-pulse hover:underline"
+              >
+                <PlusCircle className="h-3.5 w-3.5" /> Thêm ảnh / video / nháp
+              </Link>
+              <Button
+                type="submit"
+                size="sm"
+                loading={quickPublishing}
+                disabled={!quickText.trim()}
+              >
+                Đăng nhanh
+              </Button>
+            </div>
+          </form>
+        )}
+
         {/* Feed Content States */}
         {recMeta && (
-          <div className="mb-3 rounded-xl border vyro-border bg-surface px-3.5 py-2 text-xs text-ink-secondary flex items-center justify-between">
+          <div className="rounded-xl border vyro-border bg-surface px-3.5 py-2 text-xs text-ink-secondary flex items-center justify-between">
             <span>
               Two-Tower Ranking:{" "}
               <strong className="text-brand-pulse">
@@ -318,21 +358,39 @@ export default function FeedPage() {
           />
         ) : (
           <div className="space-y-6">
-            {posts.map((post) => (
-              <div key={post.id} onMouseEnter={() => setActivePostId(post.id)}>
+            {posts.map((post, idx) => (
+              <div
+                key={post.id}
+                onMouseEnter={() => setActivePostId(post.id)}
+              >
                 <PostCard
                   post={post}
-                  active={activePostId === post.id}
+                  active={(activePostId ?? posts[0]?.id) === post.id || (idx === 0 && !activePostId)}
                   muted={muted}
+                  isOwner={user?.id === post.author.id}
                   onToggleMute={() => setMuted((m) => !m)}
-                  onLike={handleLike}
-                  onBookmark={handleBookmark}
+                  onLike={(p) => {
+                    if (user) void toggleLike(p);
+                  }}
+                  onBookmark={(p) => {
+                    if (user) void toggleBookmark(p);
+                  }}
                   onShare={handleShare}
                   onOpenComments={openComments}
+                  onDelete={handleDeletePost}
+                  onReport={handleReportPost}
                   onWatchReport={handleWatchReport}
                 />
               </div>
             ))}
+
+            {hasMore && (
+              <div className="flex justify-center pt-2">
+                <Button variant="secondary" loading={loadingMore} onClick={() => void loadMore()}>
+                  Tải thêm bài viết
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </div>

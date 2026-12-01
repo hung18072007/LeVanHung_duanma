@@ -82,16 +82,19 @@ export interface PostMediaOut {
 
 export interface PostOut {
   id: string;
-  post_type: "VIDEO" | "IMAGE" | "TEXT";
+  post_type: "VIDEO" | "IMAGE" | "TEXT" | "MIXED";
   caption: string;
   visibility: string;
+  status?: string;
   allow_comments: boolean;
+  is_sponsored?: boolean;
   views_count: number;
   likes_count: number;
   comments_count: number;
   shares_count: number;
   bookmarks_count: number;
   published_at: string;
+  updated_at?: string | null;
   author: UserSummary;
   media: PostMediaOut[];
   hashtags: string[];
@@ -111,7 +114,26 @@ export interface CommentOut {
   is_pinned: boolean;
   is_liked: boolean;
   created_at: string;
+  updated_at?: string | null;
   author: UserSummary;
+}
+
+export interface FollowStatusOut {
+  following_status: "NONE" | "PENDING" | "ACCEPTED";
+  is_followed_by: boolean;
+  followers_count: number;
+  following_count: number;
+}
+
+export interface PostViewOut {
+  counted: boolean;
+  views_count: number;
+}
+
+export interface ShareLinkOut {
+  post_id: string;
+  share_url: string;
+  shares_count: number;
 }
 
 export interface InteractionCountOut {

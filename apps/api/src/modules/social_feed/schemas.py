@@ -12,12 +12,23 @@ class PostMediaInput(BaseModel):
 
 
 class CreatePostRequest(BaseModel):
-    post_type: Literal["VIDEO", "IMAGE", "TEXT"]
+    post_type: Literal["VIDEO", "IMAGE", "TEXT", "MIXED"]
     caption: str = Field(default="", max_length=2200)
     visibility: Literal["PUBLIC", "FOLLOWERS", "PRIVATE"] = "PUBLIC"
+    status: Literal["PUBLISHED", "DRAFT"] = "PUBLISHED"
     allow_comments: bool = True
     is_sponsored: bool = False
+    hashtags: list[str] = Field(default_factory=list, max_length=20)
     media_items: list[PostMediaInput] = Field(default_factory=list, max_length=10)
+
+
+class UpdatePostRequest(BaseModel):
+    caption: str | None = Field(default=None, max_length=2200)
+    visibility: Literal["PUBLIC", "FOLLOWERS", "PRIVATE"] | None = None
+    status: Literal["PUBLISHED", "DRAFT", "HIDDEN"] | None = None
+    allow_comments: bool | None = None
+    hashtags: list[str] | None = Field(default=None, max_length=20)
+    media_items: list[PostMediaInput] | None = Field(default=None, max_length=10)
 
 
 class PostAuthorOut(BaseModel):
@@ -47,6 +58,7 @@ class PostOut(BaseModel):
     post_type: str
     caption: str
     visibility: str
+    status: str = "PUBLISHED"
     allow_comments: bool
     is_sponsored: bool = False
     views_count: int
@@ -55,6 +67,7 @@ class PostOut(BaseModel):
     shares_count: int
     bookmarks_count: int
     published_at: datetime
+    updated_at: datetime | None = None
     author: PostAuthorOut
     media: list[PostMediaOut]
     hashtags: list[str]
@@ -73,6 +86,10 @@ class CreateCommentRequest(BaseModel):
     parent_comment_id: uuid.UUID | None = None
 
 
+class UpdateCommentRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=1000)
+
+
 class CommentOut(BaseModel):
     id: uuid.UUID
     post_id: uuid.UUID
@@ -84,7 +101,32 @@ class CommentOut(BaseModel):
     is_pinned: bool
     is_liked: bool = False
     created_at: datetime
+    updated_at: datetime | None = None
     author: PostAuthorOut
+
+
+class SharePostRequest(BaseModel):
+    share_type: Literal["INTERNAL", "LINK", "REPOST"] = "LINK"
+    message: str | None = Field(default=None, max_length=500)
+
+
+class ShareLinkOut(BaseModel):
+    post_id: uuid.UUID
+    share_url: str
+    shares_count: int
+
+
+class PostViewRequest(BaseModel):
+    watch_duration_ms: int = Field(default=0, ge=0)
+    source_feed: Literal["FOR_YOU", "FOLLOWING", "PROFILE", "SEARCH", "SHARE", "EXPLORE"] = (
+        "FOR_YOU"
+    )
+    session_anon_id: str | None = Field(default=None, max_length=64)
+
+
+class PostViewOut(BaseModel):
+    counted: bool
+    views_count: int
 
 
 class WatchEventItem(BaseModel):

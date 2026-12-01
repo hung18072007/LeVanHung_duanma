@@ -51,6 +51,7 @@ from modules.users_auth.schemas import (
     DeleteAccountRequest,
     FollowActionOut,
     FollowRequestItemOut,
+    FollowStatusOut,
     GoogleOAuthUrlOut,
     LoginRequest,
     PrivacySettingsOut,
@@ -1241,6 +1242,138 @@ class UsersAuthService:
         else:
             await self._session.delete(req)
         await self._session.commit()
+
+    async def list_followers(
+        self,
+        target_id: uuid.UUID,
+        viewer_id: uuid.UUID | None,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> list[UserSummaryOut]:
+        target = (
+            await self._session.execute(
+                select(User).where(User.id == target_id, User.deleted_at.is_(None))
+            )
+        ).scalar_one_or_none()
+        if target is None or target.status in ("BANNED", "DEACTIVATED", "DELETED"):
+            raise NotFoundError(code="USER_NOT_FOUND", message="Không tìm thấy người dùng.")
+        if await self._facade.is_blocked_pair(viewer_id, target_id):
+            raise ForbiddenError(code="USER_BLOCKED", message="Bạn không thể xem thông tin này.")
+        if not await self._facade.can_view_author_posts(viewer_id, target_id):
+            raise ForbiddenError(
+                code="PRIVATE_ACCOUNT", message="Tài khoản này đang ở chế độ riêng tư."
+            )
+
+        blocked = await self._facade.get_blocked_user_ids(viewer_id)
+        stmt = (
+            select(User, UserProfile)
+            .join(UserFollow, User.id == UserFollow.follower_id)
+            .join(UserProfile, User.id == UserProfile.user_id)
+            .where(
+                UserFollow.following_id == target_id,
+                UserFollow.status == "ACCEPTED",
+                User.deleted_at.is_(None),
+                User.status == "ACTIVE",
+            )
+            .order_by(UserFollow.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        if blocked:
+            stmt = stmt.where(~User.id.in_(blocked))
+        rows = (await self._session.execute(stmt)).all()
+        return [self._to_user_summary(u, p) for u, p in rows]
+
+    async def list_following(
+        self,
+        target_id: uuid.UUID,
+        viewer_id: uuid.UUID | None,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> list[UserSummaryOut]:
+        target = (
+            await self._session.execute(
+                select(User).where(User.id == target_id, User.deleted_at.is_(None))
+            )
+        ).scalar_one_or_none()
+        if target is None or target.status in ("BANNED", "DEACTIVATED", "DELETED"):
+            raise NotFoundError(code="USER_NOT_FOUND", message="Không tìm thấy người dùng.")
+        if await self._facade.is_blocked_pair(viewer_id, target_id):
+            raise ForbiddenError(code="USER_BLOCKED", message="Bạn không thể xem thông tin này.")
+        if not await self._facade.can_view_author_posts(viewer_id, target_id):
+            raise ForbiddenError(
+                code="PRIVATE_ACCOUNT", message="Tài khoản này đang ở chế độ riêng tư."
+            )
+
+        blocked = await self._facade.get_blocked_user_ids(viewer_id)
+        stmt = (
+            select(User, UserProfile)
+            .join(UserFollow, User.id == UserFollow.following_id)
+            .join(UserProfile, User.id == UserProfile.user_id)
+            .where(
+                UserFollow.follower_id == target_id,
+                UserFollow.status == "ACCEPTED",
+                User.deleted_at.is_(None),
+                User.status == "ACTIVE",
+            )
+            .order_by(UserFollow.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        if blocked:
+            stmt = stmt.where(~User.id.in_(blocked))
+        rows = (await self._session.execute(stmt)).all()
+        return [self._to_user_summary(u, p) for u, p in rows]
+
+    async def get_follow_status(
+        self, target_id: uuid.UUID, viewer_id: uuid.UUID
+    ) -> FollowStatusOut:
+        profile = (
+            await self._session.execute(select(UserProfile).where(UserProfile.user_id == target_id))
+        ).scalar_one_or_none()
+        if profile is None:
+            raise NotFoundError(code="USER_NOT_FOUND", message="Không tìm thấy người dùng.")
+        if await self._facade.is_blocked_pair(viewer_id, target_id):
+            raise ForbiddenError(code="USER_BLOCKED", message="Bạn không thể xem trạng thái này.")
+
+        f_status = (
+            await self._session.execute(
+                select(UserFollow.status).where(
+                    UserFollow.follower_id == viewer_id,
+                    UserFollow.following_id == target_id,
+                )
+            )
+        ).scalar_one_or_none()
+        is_followed_by = await self._facade.is_following(target_id, viewer_id)
+        return FollowStatusOut(
+            following_status=f_status or "NONE",  # type: ignore[arg-type]
+            is_followed_by=is_followed_by,
+            followers_count=profile.followers_count,
+            following_count=profile.following_count,
+        )
+
+    async def get_suggested_users(
+        self, viewer_id: uuid.UUID | None, *, limit: int = 6
+    ) -> list[UserSummaryOut]:
+        excluded: set[uuid.UUID] = set()
+        if viewer_id is not None:
+            excluded.add(viewer_id)
+            excluded |= await self._facade.get_following_ids(viewer_id)
+            excluded |= await self._facade.get_blocked_user_ids(viewer_id)
+
+        stmt = (
+            select(User, UserProfile)
+            .join(UserProfile, User.id == UserProfile.user_id)
+            .where(User.deleted_at.is_(None), User.status == "ACTIVE")
+            .order_by(UserProfile.followers_count.desc(), User.created_at.desc())
+            .limit(limit)
+        )
+        if excluded:
+            stmt = stmt.where(~User.id.in_(excluded))
+        rows = (await self._session.execute(stmt)).all()
+        return [self._to_user_summary(u, p) for u, p in rows]
 
     async def block_user(self, blocker_id: uuid.UUID, target_id: uuid.UUID) -> None:
         if blocker_id == target_id:

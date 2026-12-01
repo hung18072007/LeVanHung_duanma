@@ -2,14 +2,16 @@ import base64
 import json
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core_shared.config import get_settings
 from core_shared.database import generate_uuid7
 from core_shared.event_bus import DomainEvent, event_bus
 from core_shared.exceptions import ForbiddenError, NotFoundError, ValidationAppError
+from core_shared.redis_client import get_redis_client
 from modules.media_pipeline.facade import MediaFacade
 from modules.social_feed.models import (
     Comment,
@@ -20,7 +22,14 @@ from modules.social_feed.models import (
     PostHashtag,
     PostLike,
     PostMedia,
+    PostShare,
     WatchEvent,
+)
+from modules.social_feed.ranking import (
+    ViewerSignals,
+    apply_author_diversity,
+    compute_base_engagement_score,
+    compute_personalized_score,
 )
 from modules.social_feed.schemas import (
     CommentOut,
@@ -31,7 +40,12 @@ from modules.social_feed.schemas import (
     PostAuthorOut,
     PostMediaOut,
     PostOut,
+    PostViewOut,
+    PostViewRequest,
     SearchResultOut,
+    ShareLinkOut,
+    UpdateCommentRequest,
+    UpdatePostRequest,
     WatchEventsBatchRequest,
     WatchHistoryItemOut,
 )
@@ -60,29 +74,27 @@ def _decode_cursor(cursor: str | None) -> dict[str, object] | None:
         ) from exc
 
 
-def _extract_hashtags(caption: str) -> list[tuple[str, str]]:
+def _extract_hashtags(
+    caption: str, extra_hashtags: list[str] | None = None
+) -> list[tuple[str, str]]:
     seen: dict[str, str] = {}
     for match in HASHTAG_RE.finditer(caption):
         display = match.group(1)
         norm = display.lower()
         if norm not in seen:
             seen[norm] = display
+    for raw in extra_hashtags or []:
+        cleaned = raw.strip().lstrip("#")
+        if not cleaned or len(cleaned) > 50:
+            continue
+        norm = cleaned.lower()
+        if norm not in seen:
+            seen[norm] = cleaned
     return list(seen.items())
 
 
 def _compute_engagement_score(post: Post) -> float:
-    now = datetime.now(UTC)
-    pub = post.published_at if post.published_at.tzinfo else post.published_at.replace(tzinfo=UTC)
-    age_hours = max(0.0, (now - pub).total_seconds() / 3600.0)
-    raw = (
-        (post.views_count or 0) * 0.2
-        + (post.likes_count or 0) * 2.0
-        + (post.comments_count or 0) * 3.5
-        + (post.shares_count or 0) * 4.0
-        + (post.bookmarks_count or 0) * 3.0
-        + 10.0
-    )
-    return float(raw / ((age_hours + 2.0) ** 1.25))
+    return compute_base_engagement_score(post)
 
 
 class SocialFeedService:
@@ -184,6 +196,7 @@ class SocialFeedService:
                     post_type=post.post_type,
                     caption=post.caption,
                     visibility=post.visibility,
+                    status=post.status,
                     allow_comments=post.allow_comments,
                     is_sponsored=bool(post.is_sponsored),
                     views_count=post.views_count,
@@ -192,6 +205,7 @@ class SocialFeedService:
                     shares_count=post.shares_count,
                     bookmarks_count=post.bookmarks_count,
                     published_at=post.published_at,
+                    updated_at=post.updated_at,
                     author=PostAuthorOut(
                         id=author.id,
                         username=author.username,
@@ -208,35 +222,60 @@ class SocialFeedService:
             )
         return results
 
-    async def create_post(self, author_id: uuid.UUID, payload: CreatePostRequest) -> PostOut:
-        limits = await SystemConfigService(self._session).get_public_media_limits()
-        caption = payload.caption.strip()
+    async def _validate_post_media(
+        self,
+        *,
+        author_id: uuid.UUID,
+        post_type: str,
+        caption: str,
+        media_items: list[object],
+        max_images: int,
+    ) -> None:
+        from modules.social_feed.schemas import PostMediaInput
 
-        if payload.post_type == "VIDEO":
-            if len(payload.media_items) != 1:
+        items: list[PostMediaInput] = [m for m in media_items if isinstance(m, PostMediaInput)]
+        if post_type == "VIDEO":
+            if len(items) != 1:
                 raise ValidationAppError(
                     code="VIDEO_MEDIA_REQUIRED",
                     message="Bài đăng Video phải đính kèm đúng 1 tệp video.",
                 )
             await self._media.require_owned_ready_media(
                 owner_id=author_id,
-                media_id=payload.media_items[0].media_id,
+                media_id=items[0].media_id,
                 allowed_kinds=("VIDEO",),
             )
-        elif payload.post_type == "IMAGE":
-            if not (1 <= len(payload.media_items) <= limits.image_max_per_post):
+        elif post_type == "IMAGE":
+            if not (1 <= len(items) <= max_images):
                 raise ValidationAppError(
                     code="MEDIA_LIMIT_EXCEEDED",
-                    message=f"Bài đăng Ảnh phải có từ 1 đến {limits.image_max_per_post} ảnh.",
+                    message=f"Bài đăng Ảnh phải có từ 1 đến {max_images} ảnh.",
                 )
-            for item in payload.media_items:
+            for item in items:
                 await self._media.require_owned_ready_media(
                     owner_id=author_id,
                     media_id=item.media_id,
                     allowed_kinds=("IMAGE",),
                 )
+        elif post_type == "MIXED":
+            if not items and not caption:
+                raise ValidationAppError(
+                    code="EMPTY_POST",
+                    message="Bài viết kết hợp cần có nội dung hoặc ít nhất 1 tệp media.",
+                )
+            if len(items) > max(max_images, 10):
+                raise ValidationAppError(
+                    code="MEDIA_LIMIT_EXCEEDED",
+                    message="Số lượng media vượt quá giới hạn cho phép.",
+                )
+            for item in items:
+                await self._media.require_owned_ready_media(
+                    owner_id=author_id,
+                    media_id=item.media_id,
+                    allowed_kinds=("IMAGE", "VIDEO"),
+                )
         else:
-            if payload.media_items:
+            if items:
                 raise ValidationAppError(
                     code="TEXT_POST_NO_MEDIA",
                     message="Bài viết văn bản không đính kèm media.",
@@ -247,13 +286,71 @@ class SocialFeedService:
                     message="Nội dung bài viết văn bản không được để trống.",
                 )
 
+    async def _detach_post_hashtags(self, post_id: uuid.UUID, *, was_public: bool) -> None:
+        links = (
+            (await self._session.execute(select(PostHashtag).where(PostHashtag.post_id == post_id)))
+            .scalars()
+            .all()
+        )
+        if was_public and links:
+            tag_ids = [lnk.hashtag_id for lnk in links]
+            tags = (
+                (await self._session.execute(select(Hashtag).where(Hashtag.id.in_(tag_ids))))
+                .scalars()
+                .all()
+            )
+            for t in tags:
+                t.posts_count = max(0, int(t.posts_count) - 1)
+                t.trend_score = max(0.0, float(t.trend_score) - 1.0)
+        await self._session.execute(delete(PostHashtag).where(PostHashtag.post_id == post_id))
+
+    async def _attach_post_hashtags(
+        self,
+        post_id: uuid.UUID,
+        tags: list[tuple[str, str]],
+        *,
+        is_public_published: bool,
+    ) -> None:
+        for norm, display in tags:
+            tag_row = (
+                await self._session.execute(select(Hashtag).where(Hashtag.tag_normalized == norm))
+            ).scalar_one_or_none()
+            if tag_row is None:
+                tag_row = Hashtag(
+                    id=generate_uuid7(),
+                    tag_normalized=norm,
+                    display_tag=display,
+                    posts_count=1 if is_public_published else 0,
+                    trend_score=1.0 if is_public_published else 0.0,
+                )
+                self._session.add(tag_row)
+                await self._session.flush()
+            elif is_public_published:
+                tag_row.posts_count += 1
+                tag_row.trend_score += 1.0
+            self._session.add(PostHashtag(post_id=post_id, hashtag_id=tag_row.id))
+
+    async def create_post(self, author_id: uuid.UUID, payload: CreatePostRequest) -> PostOut:
+        limits = await SystemConfigService(self._session).get_public_media_limits()
+        caption = payload.caption.strip()
+
+        await self._validate_post_media(
+            author_id=author_id,
+            post_type=payload.post_type,
+            caption=caption,
+            media_items=list(payload.media_items),
+            max_images=limits.image_max_per_post,
+        )
+
         now = datetime.now(UTC)
+        is_published = payload.status == "PUBLISHED"
         post = Post(
             id=generate_uuid7(),
             author_id=author_id,
             post_type=payload.post_type,
             caption=caption,
             visibility=payload.visibility,
+            status=payload.status,
             allow_comments=payload.allow_comments,
             is_sponsored=payload.is_sponsored,
             moderation_status="APPROVED",
@@ -277,35 +374,21 @@ class SocialFeedService:
                 )
             )
 
-        for norm, display in _extract_hashtags(caption):
-            tag_row = (
-                await self._session.execute(select(Hashtag).where(Hashtag.tag_normalized == norm))
-            ).scalar_one_or_none()
-            if tag_row is None:
-                tag_row = Hashtag(
-                    id=generate_uuid7(),
-                    tag_normalized=norm,
-                    display_tag=display,
-                    posts_count=1,
-                    trend_score=1.0,
-                )
-                self._session.add(tag_row)
-                await self._session.flush()
-            else:
-                tag_row.posts_count += 1
-                tag_row.trend_score += 1.0
-            self._session.add(PostHashtag(post_id=post.id, hashtag_id=tag_row.id))
+        tags = _extract_hashtags(caption, payload.hashtags)
+        is_public_published = is_published and payload.visibility == "PUBLIC"
+        await self._attach_post_hashtags(post.id, tags, is_public_published=is_public_published)
 
-        if payload.visibility == "PUBLIC":
+        if is_public_published:
             await self._users.adjust_posts_count(author_id, 1)
 
         await self._session.commit()
-        await event_bus.publish(
-            DomainEvent(
-                event_name="post.published",
-                payload={"post_id": str(post.id), "author_id": str(author_id)},
+        if is_published:
+            await event_bus.publish(
+                DomainEvent(
+                    event_name="post.published",
+                    payload={"post_id": str(post.id), "author_id": str(author_id)},
+                )
             )
-        )
         hydrated = await self._hydrate_posts([post], author_id)
         return hydrated[0]
 
@@ -315,7 +398,11 @@ class SocialFeedService:
                 select(Post).where(Post.id == post_id, Post.deleted_at.is_(None))
             )
         ).scalar_one_or_none()
-        if post is None or (post.moderation_status != "APPROVED" and viewer_id != post.author_id):
+        if post is None:
+            raise NotFoundError(code="POST_NOT_FOUND", message="Không tìm thấy bài đăng.")
+        if viewer_id != post.author_id and (
+            post.moderation_status != "APPROVED" or post.status != "PUBLISHED"
+        ):
             raise NotFoundError(code="POST_NOT_FOUND", message="Không tìm thấy bài đăng.")
 
         if viewer_id == post.author_id:
@@ -347,7 +434,9 @@ class SocialFeedService:
             raise NotFoundError(code="POST_NOT_FOUND", message="Không tìm thấy bài đăng.")
         return hydrated[0]
 
-    async def delete_post(self, post_id: uuid.UUID, actor_id: uuid.UUID) -> None:
+    async def update_post(
+        self, post_id: uuid.UUID, actor_id: uuid.UUID, payload: UpdatePostRequest
+    ) -> PostOut:
         post = (
             await self._session.execute(
                 select(Post).where(Post.id == post_id, Post.deleted_at.is_(None))
@@ -357,12 +446,103 @@ class SocialFeedService:
             raise NotFoundError(code="POST_NOT_FOUND", message="Không tìm thấy bài đăng.")
         if post.author_id != actor_id:
             raise ForbiddenError(
+                code="NOT_POST_OWNER", message="Bạn không thể chỉnh sửa bài của người khác."
+            )
+
+        was_public = post.status == "PUBLISHED" and post.visibility == "PUBLIC"
+        new_caption = payload.caption.strip() if payload.caption is not None else post.caption
+        if post.post_type == "TEXT" and not new_caption:
+            raise ValidationAppError(
+                code="CAPTION_REQUIRED",
+                message="Nội dung bài viết văn bản không được để trống.",
+            )
+
+        if payload.media_items is not None:
+            limits = await SystemConfigService(self._session).get_public_media_limits()
+            await self._validate_post_media(
+                author_id=actor_id,
+                post_type=post.post_type,
+                caption=new_caption,
+                media_items=list(payload.media_items),
+                max_images=limits.image_max_per_post,
+            )
+            await self._session.execute(delete(PostMedia).where(PostMedia.post_id == post.id))
+            for idx, item in enumerate(payload.media_items):
+                self._session.add(
+                    PostMedia(
+                        post_id=post.id,
+                        media_id=item.media_id,
+                        sort_order=item.sort_order if item.sort_order is not None else idx,
+                        alt_text=item.alt_text,
+                    )
+                )
+
+        if payload.caption is not None:
+            post.caption = new_caption
+        if payload.visibility is not None:
+            post.visibility = payload.visibility
+        if payload.allow_comments is not None:
+            post.allow_comments = payload.allow_comments
+        if payload.status is not None:
+            if post.status == "DRAFT" and payload.status == "PUBLISHED":
+                post.published_at = datetime.now(UTC)
+            post.status = payload.status
+
+        now_public = post.status == "PUBLISHED" and post.visibility == "PUBLIC"
+        if payload.caption is not None or payload.hashtags is not None or was_public != now_public:
+            await self._detach_post_hashtags(post.id, was_public=was_public)
+            tags = _extract_hashtags(post.caption, payload.hashtags)
+            await self._attach_post_hashtags(post.id, tags, is_public_published=now_public)
+
+        if was_public != now_public:
+            await self._users.adjust_posts_count(actor_id, 1 if now_public else -1)
+
+        post.updated_at = datetime.now(UTC)
+        post.engagement_score = _compute_engagement_score(post)
+        await self._session.commit()
+        hydrated = await self._hydrate_posts([post], actor_id)
+        return hydrated[0]
+
+    async def delete_post(
+        self, post_id: uuid.UUID, actor_id: uuid.UUID, *, is_moderator: bool = False
+    ) -> None:
+        post = (
+            await self._session.execute(
+                select(Post).where(Post.id == post_id, Post.deleted_at.is_(None))
+            )
+        ).scalar_one_or_none()
+        if post is None:
+            raise NotFoundError(code="POST_NOT_FOUND", message="Không tìm thấy bài đăng.")
+        if post.author_id != actor_id and not is_moderator:
+            raise ForbiddenError(
                 code="NOT_POST_OWNER", message="Bạn không thể xóa bài của người khác."
             )
+        was_public = post.status == "PUBLISHED" and post.visibility == "PUBLIC"
         post.deleted_at = datetime.now(UTC)
-        if post.visibility == "PUBLIC":
-            await self._users.adjust_posts_count(actor_id, -1)
+        post.status = "DELETED"
+        await self._detach_post_hashtags(post.id, was_public=was_public)
+        if was_public:
+            await self._users.adjust_posts_count(post.author_id, -1)
         await self._session.commit()
+
+    async def list_my_drafts(self, author_id: uuid.UUID, limit: int = 20) -> list[PostOut]:
+        rows = (
+            (
+                await self._session.execute(
+                    select(Post)
+                    .where(
+                        Post.author_id == author_id,
+                        Post.status == "DRAFT",
+                        Post.deleted_at.is_(None),
+                    )
+                    .order_by(Post.updated_at.desc())
+                    .limit(limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return await self._hydrate_posts(list(rows), author_id)
 
     async def get_for_you_feed(
         self,
@@ -385,6 +565,7 @@ class SocialFeedService:
             .join(UserPrivacySetting, User.id == UserPrivacySetting.user_id)
             .where(
                 Post.deleted_at.is_(None),
+                Post.status == "PUBLISHED",
                 Post.moderation_status == "APPROVED",
                 Post.visibility == "PUBLIC",
                 User.deleted_at.is_(None),
@@ -405,7 +586,7 @@ class SocialFeedService:
         else:
             stmt = stmt.where(UserPrivacySetting.is_private_account.is_(False))
 
-        if post_type in ("VIDEO", "IMAGE", "TEXT"):
+        if post_type in ("VIDEO", "IMAGE", "TEXT", "MIXED"):
             stmt = stmt.where(Post.post_type == post_type)
 
         if cur is not None:
@@ -427,6 +608,71 @@ class SocialFeedService:
             if has_more and page_rows
             else None
         )
+
+        # Áp dụng Configurable MVP Ranking + Author Diversity trên cửa sổ trang hiện tại
+        # (giữ nguyên key cursor cuối trang để không trùng lặp khi phân trang)
+        if len(page_rows) > 1:
+            post_ids = [p.id for p in page_rows]
+            tag_rows = (
+                await self._session.execute(
+                    select(PostHashtag.post_id, Hashtag.tag_normalized)
+                    .join(Hashtag, PostHashtag.hashtag_id == Hashtag.id)
+                    .where(PostHashtag.post_id.in_(post_ids))
+                )
+            ).all()
+            tags_map: dict[uuid.UUID, set[str]] = {}
+            for pid, norm in tag_rows:
+                tags_map.setdefault(pid, set()).add(norm)
+
+            seen_ids: set[uuid.UUID] = set()
+            pref_types: dict[str, int] = {}
+            interested_tags: set[str] = set()
+            if viewer_id is not None:
+                watched_rows = (
+                    await self._session.execute(
+                        select(WatchEvent.post_id, Post.post_type)
+                        .join(Post, WatchEvent.post_id == Post.id)
+                        .where(WatchEvent.user_id == viewer_id)
+                        .order_by(WatchEvent.watched_at.desc())
+                        .limit(50)
+                    )
+                ).all()
+                for pid, ptype in watched_rows:
+                    seen_ids.add(pid)
+                    pref_types[ptype] = pref_types.get(ptype, 0) + 1
+                liked_tag_rows = (
+                    (
+                        await self._session.execute(
+                            select(Hashtag.tag_normalized)
+                            .join(PostHashtag, Hashtag.id == PostHashtag.hashtag_id)
+                            .join(PostLike, PostHashtag.post_id == PostLike.post_id)
+                            .where(PostLike.user_id == viewer_id)
+                            .limit(30)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                interested_tags.update(liked_tag_rows)
+
+            signals = ViewerSignals(
+                viewer_id=viewer_id,
+                following_ids=following_ids,
+                preferred_post_types=pref_types,
+                interested_tags=interested_tags,
+                seen_post_ids=seen_ids,
+            )
+            scored = [
+                (
+                    p,
+                    compute_personalized_score(
+                        p, post_tags=tags_map.get(p.id, set()), signals=signals
+                    ),
+                )
+                for p in page_rows
+            ]
+            page_rows = apply_author_diversity(scored)
+
         return await self._hydrate_posts(page_rows, viewer_id), next_cursor, has_more
 
     async def get_following_feed(
@@ -438,7 +684,7 @@ class SocialFeedService:
     ) -> tuple[list[PostOut], str | None, bool]:
         following_ids = await self._users.get_following_ids(viewer_id)
         blocked_ids = await self._users.get_blocked_user_ids(viewer_id)
-        target_ids = following_ids - blocked_ids
+        target_ids = (following_ids | {viewer_id}) - blocked_ids
         if not target_ids:
             return [], None, False
 
@@ -449,8 +695,12 @@ class SocialFeedService:
             .where(
                 Post.author_id.in_(target_ids),
                 Post.deleted_at.is_(None),
+                Post.status == "PUBLISHED",
                 Post.moderation_status == "APPROVED",
-                Post.visibility.in_(("PUBLIC", "FOLLOWERS")),
+                or_(
+                    Post.visibility.in_(("PUBLIC", "FOLLOWERS")),
+                    and_(Post.author_id == viewer_id, Post.visibility == "PRIVATE"),
+                ),
                 User.status == "ACTIVE",
                 User.deleted_at.is_(None),
             )
@@ -509,6 +759,7 @@ class SocialFeedService:
         stmt = select(Post).where(
             Post.author_id == target.id,
             Post.deleted_at.is_(None),
+            Post.status == "PUBLISHED",
             Post.moderation_status == "APPROVED",
             Post.visibility.in_(allowed_vis),
         )
@@ -569,6 +820,43 @@ class SocialFeedService:
 
         return InteractionCountOut(active=like, count=post.likes_count)
 
+    async def list_post_likes(
+        self,
+        post_id: uuid.UUID,
+        viewer_id: uuid.UUID | None,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> list[PostAuthorOut]:
+        await self._require_visible_post(post_id, viewer_id)
+        blocked = await self._users.get_blocked_user_ids(viewer_id)
+        stmt = (
+            select(PostLike.user_id)
+            .where(PostLike.post_id == post_id)
+            .order_by(PostLike.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        if blocked:
+            stmt = stmt.where(~PostLike.user_id.in_(blocked))
+        liker_ids = list((await self._session.execute(stmt)).scalars().all())
+        authors = await self._users.get_author_summaries(liker_ids)
+        out: list[PostAuthorOut] = []
+        for uid in liker_ids:
+            a = authors.get(uid)
+            if a is None:
+                continue
+            out.append(
+                PostAuthorOut(
+                    id=a.id,
+                    username=a.username,
+                    display_name=a.display_name,
+                    avatar_url=a.avatar_url,
+                    is_verified=a.is_verified,
+                )
+            )
+        return out
+
     async def toggle_bookmark_post(
         self, post_id: uuid.UUID, user_id: uuid.UUID, *, save: bool, collection_name: str = "Tất cả"
     ) -> InteractionCountOut:
@@ -600,7 +888,9 @@ class SocialFeedService:
 
         return InteractionCountOut(active=save, count=post.bookmarks_count)
 
-    async def list_bookmarked_posts(self, user_id: uuid.UUID, limit: int) -> list[PostOut]:
+    async def list_bookmarked_posts(
+        self, user_id: uuid.UUID, limit: int, offset: int = 0
+    ) -> list[PostOut]:
         blocked = await self._users.get_blocked_user_ids(user_id)
         stmt = (
             select(Post)
@@ -608,9 +898,11 @@ class SocialFeedService:
             .where(
                 PostBookmark.user_id == user_id,
                 Post.deleted_at.is_(None),
+                Post.status == "PUBLISHED",
                 Post.moderation_status == "APPROVED",
             )
             .order_by(PostBookmark.created_at.desc())
+            .offset(offset)
             .limit(limit)
         )
         if blocked:
@@ -641,6 +933,7 @@ class SocialFeedService:
             .where(
                 PostLike.user_id == target.id,
                 Post.deleted_at.is_(None),
+                Post.status == "PUBLISHED",
                 Post.moderation_status == "APPROVED",
                 Post.visibility == "PUBLIC",
             )
@@ -651,13 +944,129 @@ class SocialFeedService:
         return await self._hydrate_posts(posts, viewer_id)
 
     async def record_share(
-        self, post_id: uuid.UUID, viewer_id: uuid.UUID | None
+        self,
+        post_id: uuid.UUID,
+        viewer_id: uuid.UUID | None,
+        *,
+        share_type: str = "LINK",
+        message: str | None = None,
     ) -> InteractionCountOut:
         post = await self._require_visible_post(post_id, viewer_id)
-        post.shares_count += 1
+
+        # Chống spam tăng share ảo: với user đã đăng nhập, không tăng count lặp lại trong 10 phút
+        should_increment = True
+        if viewer_id is not None:
+            recent_cutoff = datetime.now(UTC) - timedelta(minutes=10)
+            existing = (
+                await self._session.execute(
+                    select(PostShare).where(
+                        PostShare.post_id == post.id,
+                        PostShare.user_id == viewer_id,
+                        PostShare.share_type == share_type,
+                        PostShare.created_at >= recent_cutoff,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                should_increment = False
+
+        if should_increment:
+            self._session.add(
+                PostShare(
+                    id=generate_uuid7(),
+                    user_id=viewer_id,
+                    post_id=post.id,
+                    share_type=share_type,
+                    message=message.strip()[:500] if message else None,
+                )
+            )
+            post.shares_count += 1
+            post.engagement_score = _compute_engagement_score(post)
+            await self._session.commit()
+            if viewer_id is not None and viewer_id != post.author_id:
+                await event_bus.publish(
+                    DomainEvent(
+                        event_name="post.shared",
+                        payload={
+                            "post_id": str(post.id),
+                            "user_id": str(viewer_id),
+                            "author_id": str(post.author_id),
+                        },
+                    )
+                )
+
+        return InteractionCountOut(active=True, count=post.shares_count)
+
+    async def get_share_link(self, post_id: uuid.UUID, viewer_id: uuid.UUID | None) -> ShareLinkOut:
+        post = await self._require_visible_post(post_id, viewer_id)
+        settings = get_settings()
+        base = settings.web_base_url.rstrip("/")
+        return ShareLinkOut(
+            post_id=post.id,
+            share_url=f"{base}/post/{post.id}",
+            shares_count=post.shares_count,
+        )
+
+    async def record_post_view(
+        self,
+        post_id: uuid.UUID,
+        viewer_id: uuid.UUID | None,
+        payload: PostViewRequest,
+    ) -> PostViewOut:
+        post = await self._require_visible_post(post_id, viewer_id)
+        actor_key = str(viewer_id) if viewer_id is not None else (payload.session_anon_id or "anon")
+        dedupe_key = f"vyro:post_view:{post.id}:{actor_key}"
+
+        already_viewed = False
+        redis = get_redis_client()
+        redis_checked = False
+        if redis is not None:
+            try:
+                was_set = await redis.set(dedupe_key, "1", ex=300, nx=True)
+                if was_set is None or was_set is False:
+                    already_viewed = True
+                    redis_checked = True
+                elif was_set is True:
+                    redis_checked = True
+            except Exception:
+                redis_checked = False
+
+        if not redis_checked:
+            cutoff = datetime.now(UTC) - timedelta(minutes=5)
+            cond = (
+                WatchEvent.user_id == viewer_id
+                if viewer_id is not None
+                else WatchEvent.session_anon_id == actor_key
+            )
+            recent_ev = (
+                await self._session.execute(
+                    select(WatchEvent.id).where(
+                        WatchEvent.post_id == post.id,
+                        cond,
+                        WatchEvent.watched_at >= cutoff,
+                    )
+                )
+            ).scalar_one_or_none()
+            if recent_ev is not None:
+                already_viewed = True
+
+        if already_viewed:
+            return PostViewOut(counted=False, views_count=post.views_count)
+
+        self._session.add(
+            WatchEvent(
+                id=generate_uuid7(),
+                user_id=viewer_id,
+                session_anon_id=actor_key if viewer_id is None else None,
+                post_id=post.id,
+                watch_duration_ms=payload.watch_duration_ms,
+                source_feed=payload.source_feed,
+            )
+        )
+        post.views_count += 1
         post.engagement_score = _compute_engagement_score(post)
         await self._session.commit()
-        return InteractionCountOut(active=True, count=post.shares_count)
+        return PostViewOut(counted=True, views_count=post.views_count)
 
     async def list_comments(
         self,
@@ -666,6 +1075,7 @@ class SocialFeedService:
         viewer_id: uuid.UUID | None,
         parent_id: uuid.UUID | None,
         limit: int,
+        offset: int = 0,
     ) -> list[CommentOut]:
         await self._require_visible_post(post_id, viewer_id)
         blocked = await self._users.get_blocked_user_ids(viewer_id)
@@ -686,7 +1096,7 @@ class SocialFeedService:
         if blocked:
             stmt = stmt.where(~Comment.author_id.in_(blocked))
 
-        rows = list((await self._session.execute(stmt.limit(limit))).scalars().all())
+        rows = list((await self._session.execute(stmt.offset(offset).limit(limit))).scalars().all())
         authors = await self._users.get_author_summaries([c.author_id for c in rows])
         liked_ids: set[uuid.UUID] = set()
         if viewer_id is not None and rows:
@@ -720,6 +1130,7 @@ class SocialFeedService:
                     is_pinned=c.is_pinned,
                     is_liked=c.id in liked_ids,
                     created_at=c.created_at,
+                    updated_at=c.updated_at,
                     author=PostAuthorOut(
                         id=author.id,
                         username=author.username,
@@ -730,6 +1141,29 @@ class SocialFeedService:
                 )
             )
         return result
+
+    async def list_comment_replies(
+        self,
+        *,
+        comment_id: uuid.UUID,
+        viewer_id: uuid.UUID | None,
+        limit: int = 30,
+        offset: int = 0,
+    ) -> list[CommentOut]:
+        parent = (
+            await self._session.execute(
+                select(Comment).where(Comment.id == comment_id, Comment.deleted_at.is_(None))
+            )
+        ).scalar_one_or_none()
+        if parent is None:
+            raise NotFoundError(code="COMMENT_NOT_FOUND", message="Không tìm thấy bình luận.")
+        return await self.list_comments(
+            post_id=parent.post_id,
+            viewer_id=viewer_id,
+            parent_id=parent.id,
+            limit=limit,
+            offset=offset,
+        )
 
     async def create_comment(
         self,
@@ -816,6 +1250,73 @@ class SocialFeedService:
             is_pinned=False,
             is_liked=False,
             created_at=comment.created_at,
+            updated_at=comment.updated_at,
+            author=PostAuthorOut(
+                id=author.id,
+                username=author.username,
+                display_name=author.display_name,
+                avatar_url=author.avatar_url,
+                is_verified=author.is_verified,
+            ),
+        )
+
+    async def update_comment(
+        self, comment_id: uuid.UUID, actor_id: uuid.UUID, payload: UpdateCommentRequest
+    ) -> CommentOut:
+        comment = (
+            await self._session.execute(
+                select(Comment).where(Comment.id == comment_id, Comment.deleted_at.is_(None))
+            )
+        ).scalar_one_or_none()
+        if comment is None:
+            raise NotFoundError(code="COMMENT_NOT_FOUND", message="Không tìm thấy bình luận.")
+        if comment.author_id != actor_id:
+            raise ForbiddenError(
+                code="FORBIDDEN", message="Bạn không có quyền chỉnh sửa bình luận này."
+            )
+        post = (
+            await self._session.execute(
+                select(Post).where(Post.id == comment.post_id, Post.deleted_at.is_(None))
+            )
+        ).scalar_one_or_none()
+        if post is None:
+            raise NotFoundError(code="POST_NOT_FOUND", message="Bài viết đã bị xóa.")
+        if not post.allow_comments:
+            raise ForbiddenError(
+                code="COMMENTS_DISABLED",
+                message="Bài viết đã tắt bình luận.",
+            )
+
+        cleaned = payload.content.strip()
+        if not cleaned:
+            raise ValidationAppError(
+                code="COMMENT_EMPTY", message="Nội dung bình luận không được để trống."
+            )
+        comment.content = cleaned
+        comment.updated_at = datetime.now(UTC)
+        await self._session.commit()
+
+        authors = await self._users.get_author_summaries([actor_id])
+        author = authors[actor_id]
+        liked = (
+            await self._session.execute(
+                select(CommentLike.comment_id).where(
+                    CommentLike.comment_id == comment.id, CommentLike.user_id == actor_id
+                )
+            )
+        ).scalar_one_or_none()
+        return CommentOut(
+            id=comment.id,
+            post_id=comment.post_id,
+            parent_comment_id=comment.parent_comment_id,
+            reply_to_user_id=comment.reply_to_user_id,
+            content=comment.content,
+            likes_count=comment.likes_count,
+            replies_count=comment.replies_count,
+            is_pinned=comment.is_pinned,
+            is_liked=liked is not None,
+            created_at=comment.created_at,
+            updated_at=comment.updated_at,
             author=PostAuthorOut(
                 id=author.id,
                 username=author.username,
@@ -945,6 +1446,7 @@ class SocialFeedService:
                 .join(UserPrivacySetting, User.id == UserPrivacySetting.user_id)
                 .where(
                     Post.deleted_at.is_(None),
+                    Post.status == "PUBLISHED",
                     Post.moderation_status == "APPROVED",
                     Post.visibility == "PUBLIC",
                     User.status == "ACTIVE",
@@ -986,7 +1488,13 @@ class SocialFeedService:
         return SearchResultOut(users=users_out, posts=posts_out, hashtags=hashtags_out)
 
     async def get_hashtag_posts(
-        self, *, tag: str, sort: str, viewer_id: uuid.UUID | None, limit: int
+        self,
+        *,
+        tag: str,
+        sort: str,
+        viewer_id: uuid.UUID | None,
+        limit: int,
+        offset: int = 0,
     ) -> list[PostOut]:
         norm = tag.strip().lstrip("#").lower()
         blocked = await self._users.get_blocked_user_ids(viewer_id)
@@ -999,6 +1507,7 @@ class SocialFeedService:
             .where(
                 Hashtag.tag_normalized == norm,
                 Post.deleted_at.is_(None),
+                Post.status == "PUBLISHED",
                 Post.moderation_status == "APPROVED",
                 Post.visibility == "PUBLIC",
                 User.status == "ACTIVE",
@@ -1012,14 +1521,47 @@ class SocialFeedService:
             if sort == "recent"
             else stmt.order_by(Post.engagement_score.desc())
         )
-        rows = list((await self._session.execute(stmt.limit(limit))).scalars().all())
+        rows = list((await self._session.execute(stmt.offset(offset).limit(limit))).scalars().all())
         return await self._hydrate_posts(rows, viewer_id)
+
+    async def search_hashtags(
+        self, q: str, *, limit: int = 20, offset: int = 0
+    ) -> list[HashtagOut]:
+        norm = q.strip().lstrip("#").lower()
+        if not norm:
+            return await self.get_trending_hashtags(limit=limit)
+        rows = (
+            (
+                await self._session.execute(
+                    select(Hashtag)
+                    .where(
+                        Hashtag.tag_normalized.ilike(f"%{norm}%"),
+                        Hashtag.posts_count > 0,
+                    )
+                    .order_by(Hashtag.posts_count.desc(), Hashtag.trend_score.desc())
+                    .offset(offset)
+                    .limit(limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            HashtagOut(
+                tag=t.tag_normalized,
+                display_tag=t.display_tag,
+                posts_count=t.posts_count,
+                trend_score=t.trend_score,
+            )
+            for t in rows
+        ]
 
     async def get_trending_hashtags(self, limit: int = 15) -> list[HashtagOut]:
         rows = (
             (
                 await self._session.execute(
                     select(Hashtag)
+                    .where(Hashtag.posts_count > 0)
                     .order_by(Hashtag.trend_score.desc(), Hashtag.posts_count.desc())
                     .limit(limit)
                 )
@@ -1080,6 +1622,7 @@ class SocialFeedService:
                 .where(
                     WatchEvent.user_id == user_id,
                     Post.deleted_at.is_(None),
+                    Post.status == "PUBLISHED",
                     Post.moderation_status == "APPROVED",
                 )
                 .order_by(WatchEvent.watched_at.desc())

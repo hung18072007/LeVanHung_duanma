@@ -22,6 +22,7 @@ from modules.users_auth.schemas import (
     DeleteAccountRequest,
     FollowActionOut,
     FollowRequestItemOut,
+    FollowStatusOut,
     ForgotPasswordRequest,
     GoogleOAuthCallbackRequest,
     GoogleOAuthUrlOut,
@@ -450,6 +451,19 @@ async def delete_my_account_alias(
     return ApiResponse.ok({"status": "DEACTIVATED", "deletion_scheduled_at": scheduled.isoformat()})
 
 
+@users_router.get("/suggestions", response_model=ApiResponse[list[UserSummaryOut]])
+async def get_user_suggestions(
+    limit: int = Query(default=6, ge=1, le=20),
+    viewer: AuthenticatedUser | None = Depends(get_optional_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[list[UserSummaryOut]]:
+    return ApiResponse.ok(
+        await UsersAuthService(session).get_suggested_users(
+            viewer.id if viewer else None, limit=limit
+        )
+    )
+
+
 @users_router.get("/{username}", response_model=ApiResponse[UserProfileOut])
 async def get_user_profile(
     username: str,
@@ -463,9 +477,15 @@ async def get_user_profile(
 @users_router.post("/{user_id}/follow", response_model=ApiResponse[FollowActionOut])
 async def follow_user(
     user_id: uuid.UUID,
+    request: Request,
     current_user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[FollowActionOut]:
+    await rate_limiter.check(
+        f"rl:follow:{current_user.id}:{_client_ip(request) or 'na'}",
+        limit=60,
+        window_seconds=60,
+    )
     return ApiResponse.ok(await UsersAuthService(session).follow_user(current_user.id, user_id))
 
 
@@ -476,6 +496,47 @@ async def unfollow_user(
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[FollowActionOut]:
     return ApiResponse.ok(await UsersAuthService(session).unfollow_user(current_user.id, user_id))
+
+
+@users_router.get("/{user_id}/followers", response_model=ApiResponse[list[UserSummaryOut]])
+async def list_user_followers(
+    user_id: uuid.UUID,
+    limit: int = Query(default=20, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
+    viewer: AuthenticatedUser | None = Depends(get_optional_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[list[UserSummaryOut]]:
+    return ApiResponse.ok(
+        await UsersAuthService(session).list_followers(
+            user_id, viewer.id if viewer else None, limit=limit, offset=offset
+        )
+    )
+
+
+@users_router.get("/{user_id}/following", response_model=ApiResponse[list[UserSummaryOut]])
+async def list_user_following(
+    user_id: uuid.UUID,
+    limit: int = Query(default=20, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
+    viewer: AuthenticatedUser | None = Depends(get_optional_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[list[UserSummaryOut]]:
+    return ApiResponse.ok(
+        await UsersAuthService(session).list_following(
+            user_id, viewer.id if viewer else None, limit=limit, offset=offset
+        )
+    )
+
+
+@users_router.get("/{user_id}/follow-status", response_model=ApiResponse[FollowStatusOut])
+async def get_user_follow_status(
+    user_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[FollowStatusOut]:
+    return ApiResponse.ok(
+        await UsersAuthService(session).get_follow_status(user_id, current_user.id)
+    )
 
 
 @users_router.post("/{user_id}/block", response_model=ApiResponse[dict[str, bool]])

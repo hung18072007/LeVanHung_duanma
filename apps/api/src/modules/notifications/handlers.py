@@ -68,9 +68,29 @@ async def _on_media_ready(event: DomainEvent) -> None:
     )
 
 
+async def _on_post_shared(event: DomainEvent) -> None:
+    author_id_str = event.payload.get("author_id")
+    actor_id_str = event.payload.get("user_id")
+    if not author_id_str or not actor_id_str:
+        return
+    actor_id = uuid.UUID(str(actor_id_str))
+    author_id = uuid.UUID(str(author_id_str))
+    post_id = uuid.UUID(str(event.payload["post_id"]))
+    async with get_session_factory()() as session:
+        await NotificationService(session).create_and_push(
+            recipient_id=author_id,
+            actor_id=actor_id,
+            notif_type="POST_SHARE",
+            entity_type="post",
+            entity_id=post_id,
+            payload_json={"text": "đã chia sẻ bài viết của bạn"},
+        )
+
+
 def register_notification_handlers() -> None:
     event_bus.clear()
     event_bus.subscribe("user.followed", _on_user_followed)
     event_bus.subscribe("post.liked", _on_post_liked)
     event_bus.subscribe("post.commented", _on_post_commented)
+    event_bus.subscribe("post.shared", _on_post_shared)
     event_bus.subscribe("media.ready", _on_media_ready)

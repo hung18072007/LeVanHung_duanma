@@ -41,6 +41,9 @@ class Post(Base):
     post_type: Mapped[str] = mapped_column(String(15), nullable=False)
     caption: Mapped[str] = mapped_column(Text, nullable=False, default="")
     visibility: Mapped[str] = mapped_column(String(20), nullable=False, default="PUBLIC")
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="PUBLISHED", server_default="PUBLISHED"
+    )
     allow_comments: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_sponsored: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     moderation_status: Mapped[str] = mapped_column(String(20), nullable=False, default="APPROVED")
@@ -137,6 +140,12 @@ class Comment(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
@@ -204,5 +213,28 @@ class WatchEvent(Base):
     completion_rate: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     source_feed: Mapped[str] = mapped_column(String(30), nullable=False, default="FOR_YOU")
     watched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class PostShare(Base):
+    __tablename__ = "post_shares"
+    __table_args__ = (
+        Index("idx_post_shares_post_user", "post_id", "user_id"),
+        Index("idx_post_shares_post_time", "post_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=generate_uuid7
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    post_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("posts.id", ondelete="CASCADE"), nullable=False
+    )
+    share_type: Mapped[str] = mapped_column(String(20), nullable=False, default="LINK")
+    message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

@@ -8,7 +8,7 @@ import { AppShell } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
-import { apiFetch, type PostOut, type UserProfileOut } from "@/lib/api-client";
+import { apiFetch, type PostOut, type UserProfileOut, type UserSummary } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-store";
 
 export function ProfileView({ username }: { username: string }) {
@@ -19,11 +19,14 @@ export function ProfileView({ username }: { username: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Edit Profile Modal
+  // Edit Profile & Follow List Modals
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState("");
   const [editBio, setEditBio] = useState("");
   const [editWebsite, setEditWebsite] = useState("");
+  const [followModalType, setFollowModalType] = useState<"followers" | "following" | null>(null);
+  const [followList, setFollowList] = useState<UserSummary[]>([]);
+  const [followLoading, setFollowLoading] = useState(false);
 
   const loadProfile = useCallback(async () => {
     setLoading(true);
@@ -109,6 +112,16 @@ export function ProfileView({ username }: { username: string }) {
       setEditOpen(false);
       await refreshUser();
     }
+  };
+
+  const openFollowModal = async (kind: "followers" | "following") => {
+    if (!profile) return;
+    setFollowModalType(kind);
+    setFollowLoading(true);
+    setFollowList([]);
+    const res = await apiFetch<UserSummary[]>(`/users/${profile.id}/${kind}?limit=30`);
+    if (res.success && res.data) setFollowList(res.data);
+    setFollowLoading(false);
   };
 
   if (loading) {
@@ -215,14 +228,22 @@ export function ProfileView({ username }: { username: string }) {
               )}
 
               <div className="mt-4 flex flex-wrap gap-6 text-sm">
-                <span>
+                <button
+                  type="button"
+                  onClick={() => void openFollowModal("following")}
+                  className="hover:underline text-left"
+                >
                   <strong className="font-mono">{profile.following_count}</strong>{" "}
                   <span className="text-ink-secondary">Đang theo dõi</span>
-                </span>
-                <span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openFollowModal("followers")}
+                  className="hover:underline text-left"
+                >
                   <strong className="font-mono">{profile.followers_count}</strong>{" "}
                   <span className="text-ink-secondary">Người theo dõi</span>
-                </span>
+                </button>
                 <span>
                   <strong className="font-mono">{profile.likes_received_count}</strong>{" "}
                   <span className="text-ink-secondary">Lượt thích</span>
@@ -324,6 +345,34 @@ export function ProfileView({ username }: { username: string }) {
             <Button type="submit">Lưu thay đổi</Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(followModalType)}
+        onClose={() => setFollowModalType(null)}
+        title={followModalType === "followers" ? "Người theo dõi" : "Đang theo dõi"}
+      >
+        <div className="max-h-72 overflow-y-auto space-y-2.5">
+          {followLoading ? (
+            <p className="text-xs text-ink-secondary">Đang tải danh sách...</p>
+          ) : followList.length === 0 ? (
+            <p className="text-xs text-ink-secondary">Chưa có tài khoản nào.</p>
+          ) : (
+            followList.map((item) => (
+              <Link
+                key={item.id}
+                href={`/u/${item.username}`}
+                onClick={() => setFollowModalType(null)}
+                className="flex items-center justify-between rounded-2xl border vyro-border bg-elevated px-3.5 py-2.5 text-xs hover:border-brand-indigo/60"
+              >
+                <div>
+                  <p className="font-semibold text-ink-primary">{item.display_name}</p>
+                  <p className="text-ink-secondary">@{item.username}</p>
+                </div>
+              </Link>
+            ))
+          )}
+        </div>
       </Modal>
     </AppShell>
   );

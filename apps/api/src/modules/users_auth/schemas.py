@@ -242,6 +242,13 @@ class FollowActionOut(BaseModel):
     followers_count: int
 
 
+class FollowStatusOut(BaseModel):
+    following_status: Literal["NONE", "PENDING", "ACCEPTED"]
+    is_followed_by: bool
+    followers_count: int
+    following_count: int
+
+
 class FollowRequestItemOut(BaseModel):
     follower: UserSummaryOut
     created_at: datetime
