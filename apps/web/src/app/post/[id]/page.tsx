@@ -1,6 +1,6 @@
 "use client";
 
-import { Flag, Heart, Pin, Reply, Send, Trash2 } from "lucide-react";
+import { Flag, Heart, Pin, Reply, Send, ShoppingBag, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
@@ -13,11 +13,21 @@ import { Modal } from "@/components/ui/Modal";
 import { apiFetch, type CommentOut, type PostOut } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-store";
 
+interface PostProductTag {
+  post_id: string;
+  product_id: string;
+  product_title: string;
+  price_amount: number;
+  external_or_shop_url: string;
+}
+
 export default function PostDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const { user } = useAuth();
   const [post, setPost] = useState<PostOut | null>(null);
+  const [productTags, setProductTags] = useState<PostProductTag[]>([]);
+  const [orderNotice, setOrderNotice] = useState<string | null>(null);
   const [comments, setComments] = useState<CommentOut[]>([]);
   const [repliesByParent, setRepliesByParent] = useState<Record<string, CommentOut[]>>({});
   const [replyTo, setReplyTo] = useState<CommentOut | null>(null);
@@ -31,9 +41,10 @@ export default function PostDetailPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const [pRes, cRes] = await Promise.all([
+    const [pRes, cRes, tagRes] = await Promise.all([
       apiFetch<PostOut>(`/posts/${params.id}`),
       apiFetch<CommentOut[]>(`/posts/${params.id}/comments?limit=50`),
+      apiFetch<PostProductTag[]>(`/posts/${params.id}/product-tags`),
     ]);
     if (!pRes.success || !pRes.data) {
       setError(pRes.error?.message || "Không tìm thấy bài viết.");
@@ -42,6 +53,7 @@ export default function PostDetailPage() {
     }
     setPost(pRes.data);
     setComments(cRes.success && cRes.data ? cRes.data : []);
+    setProductTags(tagRes.success && tagRes.data ? tagRes.data : []);
     setLoading(false);
   }, [params.id]);
 
@@ -90,6 +102,21 @@ export default function PostDetailPage() {
   const handlePinComment = async (commentId: string) => {
     const res = await apiFetch<CommentOut>(`/comments/${commentId}/pin`, { method: "POST" });
     if (res.success) void loadData();
+  };
+
+  const handleBuyProduct = async (productId: string) => {
+    if (!post) return;
+    setOrderNotice(null);
+    const res = await apiFetch<{ id: string; status: string }>("/commerce/orders", {
+      method: "POST",
+      headers: { "Idempotency-Key": `order-${productId}-${Date.now()}` },
+      body: JSON.stringify({ product_id: productId, post_id: post.id, quantity: 1 }),
+    });
+    if (!res.success || !res.data) {
+      setOrderNotice(res.error?.message || "Không thể đặt hàng bằng Ví VYRO.");
+      return;
+    }
+    setOrderNotice(`Đã thanh toán thành công đơn hàng (${res.data.status})!`);
   };
 
   const handleReportSubmit = async (e: React.FormEvent) => {
@@ -200,6 +227,33 @@ export default function PostDetailPage() {
               <p className="mt-3 text-sm text-ink-primary/95 whitespace-pre-wrap border-b vyro-border pb-3">
                 {post.caption}
               </p>
+            )}
+
+            {productTags.length > 0 && (
+              <div className="mt-3 space-y-2 border-b vyro-border pb-3">
+                <p className="text-[11px] font-mono text-ink-secondary flex items-center gap-1">
+                  <ShoppingBag className="h-3.5 w-3.5 text-brand-pulse" /> Sản phẩm gắn thẻ
+                </p>
+                {productTags.map((tag) => (
+                  <div
+                    key={tag.product_id}
+                    className="flex items-center justify-between gap-2 rounded-xl border vyro-border bg-elevated px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <p className="font-medium">{tag.product_title}</p>
+                      <p className="font-mono text-brand-pulse">
+                        {tag.price_amount.toLocaleString("vi-VN")} ₫
+                      </p>
+                    </div>
+                    {user && (
+                      <Button size="sm" onClick={() => void handleBuyProduct(tag.product_id)}>
+                        Mua qua Ví
+                      </Button>
+                    )}
+                  </div>
+                ))}
+                {orderNotice && <p className="text-xs text-brand-pulse">{orderNotice}</p>}
+              </div>
             )}
 
             <div className="flex-1 overflow-y-auto py-3 space-y-3">

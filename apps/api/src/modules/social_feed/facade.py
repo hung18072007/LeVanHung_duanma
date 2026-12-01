@@ -2,10 +2,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from modules.social_feed.models import Hashtag, Post, WatchEvent
+from modules.social_feed.models import Hashtag, Post, PostBookmark, PostLike, WatchEvent
+from modules.social_feed.schemas import PostOut
+from modules.users_auth.models import User, UserPrivacySetting
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,3 +211,114 @@ class SocialFeedFacade:
             )
             for d, vals in daily_buckets.items()
         }
+
+    async def get_post_author_id(self, post_id: uuid.UUID) -> uuid.UUID | None:
+        return (
+            await self._session.execute(
+                select(Post.author_id).where(Post.id == post_id, Post.deleted_at.is_(None))
+            )
+        ).scalar_one_or_none()
+
+    async def get_recommendation_candidates(
+        self,
+        *,
+        viewer_id: uuid.UUID | None,
+        blocked_ids: set[uuid.UUID],
+        following_ids: set[uuid.UUID],
+        post_type: str | None = None,
+        limit: int = 80,
+    ) -> list[Post]:
+        stmt = (
+            select(Post)
+            .join(User, Post.author_id == User.id)
+            .join(UserPrivacySetting, User.id == UserPrivacySetting.user_id)
+            .where(
+                Post.deleted_at.is_(None),
+                Post.moderation_status == "APPROVED",
+                Post.visibility == "PUBLIC",
+                User.deleted_at.is_(None),
+                User.status == "ACTIVE",
+            )
+        )
+        if blocked_ids:
+            stmt = stmt.where(~Post.author_id.in_(blocked_ids))
+        if viewer_id is not None:
+            allowed_private = list(following_ids | {viewer_id})
+            stmt = stmt.where(
+                or_(
+                    UserPrivacySetting.is_private_account.is_(False),
+                    Post.author_id.in_(allowed_private),
+                )
+            )
+        else:
+            stmt = stmt.where(UserPrivacySetting.is_private_account.is_(False))
+        if post_type in ("VIDEO", "IMAGE", "TEXT"):
+            stmt = stmt.where(Post.post_type == post_type)
+        stmt = stmt.order_by(Post.engagement_score.desc(), Post.published_at.desc()).limit(limit)
+        return list((await self._session.execute(stmt)).scalars().all())
+
+    async def get_user_interaction_signals(self, user_id: uuid.UUID) -> list[tuple[Post, float]]:
+        weights_by_post: dict[uuid.UUID, float] = {}
+
+        watch_rows = (
+            await self._session.execute(
+                select(WatchEvent.post_id, WatchEvent.watch_duration_ms)
+                .where(WatchEvent.user_id == user_id, WatchEvent.watch_duration_ms >= 3000)
+                .order_by(WatchEvent.watched_at.desc())
+                .limit(60)
+            )
+        ).all()
+        for post_id, duration_ms in watch_rows:
+            bonus = min(3.0, float(duration_ms) / 5000.0)
+            weights_by_post[post_id] = weights_by_post.get(post_id, 0.0) + max(1.0, bonus)
+
+        like_ids = (
+            (
+                await self._session.execute(
+                    select(PostLike.post_id)
+                    .where(PostLike.user_id == user_id)
+                    .order_by(PostLike.created_at.desc())
+                    .limit(60)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for pid in like_ids:
+            weights_by_post[pid] = weights_by_post.get(pid, 0.0) + 2.5
+
+        bm_ids = (
+            (
+                await self._session.execute(
+                    select(PostBookmark.post_id)
+                    .where(PostBookmark.user_id == user_id)
+                    .order_by(PostBookmark.created_at.desc())
+                    .limit(40)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for pid in bm_ids:
+            weights_by_post[pid] = weights_by_post.get(pid, 0.0) + 3.0
+
+        if not weights_by_post:
+            return []
+
+        posts = (
+            (
+                await self._session.execute(
+                    select(Post).where(
+                        Post.id.in_(list(weights_by_post.keys())), Post.deleted_at.is_(None)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return [(p, weights_by_post[p.id]) for p in posts]
+
+    async def hydrate_posts(self, posts: list[Post], viewer_id: uuid.UUID | None) -> list[PostOut]:
+        from modules.social_feed.service import SocialFeedService
+
+        return await SocialFeedService(self._session)._hydrate_posts(posts, viewer_id)

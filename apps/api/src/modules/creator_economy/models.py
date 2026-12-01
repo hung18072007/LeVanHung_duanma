@@ -181,3 +181,40 @@ class PostProductTag(Base):
     timestamp_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     pos_x: Mapped[float | None] = mapped_column(Float, nullable=True)
     pos_y: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class CommerceOrder(Base):
+    """Đơn hàng Social Commerce thanh toán qua Ví VYRO & chia hoa hồng Affiliate."""
+
+    __tablename__ = "commerce_orders"
+    __table_args__ = (
+        Index("idx_commerce_orders_buyer", "buyer_id", "created_at"),
+        Index("idx_commerce_orders_seller", "seller_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=generate_uuid7
+    )
+    buyer_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    seller_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("commerce_products.id", ondelete="RESTRICT"), nullable=False
+    )
+    post_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    affiliate_creator_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    unit_price: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    total_amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    affiliate_commission: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="PAID")
+    shipping_address: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    idempotency_key: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )

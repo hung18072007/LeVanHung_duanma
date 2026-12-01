@@ -164,3 +164,28 @@ class PostProductTagOut(BaseModel):
     timestamp_ms: int | None = None
     pos_x: float | None = None
     pos_y: float | None = None
+
+
+class CreateCommerceOrderRequest(BaseModel):
+    product_id: uuid.UUID
+    quantity: int = Field(default=1, ge=1, le=50)
+    post_id: uuid.UUID | None = None
+    shipping_address: str = Field(default="Giao hàng tiêu chuẩn VYRO", min_length=3, max_length=300)
+    idempotency_key: str | None = Field(default=None, min_length=4, max_length=120)
+
+
+class CommerceOrderOut(BaseModel):
+    id: uuid.UUID
+    buyer_id: uuid.UUID
+    seller_id: uuid.UUID
+    product_id: uuid.UUID
+    post_id: uuid.UUID | None = None
+    affiliate_creator_id: uuid.UUID | None = None
+    quantity: int
+    unit_price: int
+    total_amount: int
+    affiliate_commission: int
+    status: str
+    shipping_address: str
+    idempotency_key: str
+    created_at: datetime

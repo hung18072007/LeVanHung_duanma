@@ -1,6 +1,6 @@
 "use client";
 
-import { RefreshCw, Search, Send } from "lucide-react";
+import { RefreshCw, Search, Send, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
@@ -19,10 +19,17 @@ import {
 import { useAuth } from "@/lib/auth-store";
 import { cn } from "@/lib/utils";
 
+interface RecommendationFeedOut {
+  personalized: boolean;
+  signal_count: number;
+  items: { post: PostOut; relevance_score: number; match_reason: string }[];
+}
+
 export default function FeedPage() {
   const { user } = useAuth();
-  const [tab, setTab] = useState<"for-you" | "following">("for-you");
+  const [tab, setTab] = useState<"for-you" | "recommended" | "following">("for-you");
   const [posts, setPosts] = useState<PostOut[]>([]);
+  const [recMeta, setRecMeta] = useState<{ personalized: boolean; signals: number } | null>(null);
   const [trending, setTrending] = useState<HashtagOut[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -39,10 +46,33 @@ export default function FeedPage() {
     setLoading(true);
     setError(null);
     try {
+      const trendPromise = apiFetch<HashtagOut[]>("/hashtags/trending?limit=8");
+      if (tab === "recommended") {
+        const [recRes, trendRes] = await Promise.all([
+          apiFetch<RecommendationFeedOut>("/recommendations/for-you?limit=15"),
+          trendPromise,
+        ]);
+        if (!recRes.success || !recRes.data) {
+          setError(recRes.error?.message || "Không thể tải gợi ý Two-Tower.");
+          setPosts([]);
+        } else {
+          const recPosts = recRes.data.items.map((it) => it.post);
+          setPosts(recPosts);
+          setActivePostId(recPosts[0]?.id ?? null);
+          setRecMeta({
+            personalized: recRes.data.personalized,
+            signals: recRes.data.signal_count,
+          });
+        }
+        if (trendRes.success && trendRes.data) setTrending(trendRes.data);
+        return;
+      }
+
+      setRecMeta(null);
       const endpoint = tab === "for-you" ? "/feed/for-you?limit=15" : "/feed/following?limit=15";
       const [feedRes, trendRes] = await Promise.all([
         apiFetch<PostOut[]>(endpoint),
-        apiFetch<HashtagOut[]>("/hashtags/trending?limit=8"),
+        trendPromise,
       ]);
       if (!feedRes.success || !feedRes.data) {
         setError(feedRes.error?.message || "Không thể tải bảng tin.");
@@ -211,6 +241,18 @@ export default function FeedPage() {
             </button>
             <button
               type="button"
+              onClick={() => setTab("recommended")}
+              className={cn(
+                "rounded-xl px-3 py-1.5 text-sm font-medium transition-colors inline-flex items-center gap-1",
+                tab === "recommended"
+                  ? "bg-brand-indigo text-white"
+                  : "text-ink-secondary hover:text-ink-primary"
+              )}
+            >
+              <Sparkles className="h-3.5 w-3.5" /> Đề xuất AI
+            </button>
+            <button
+              type="button"
               onClick={() => setTab("following")}
               className={cn(
                 "rounded-xl px-3.5 py-1.5 text-sm font-medium transition-colors",
@@ -243,6 +285,16 @@ export default function FeedPage() {
         </div>
 
         {/* Feed Content States */}
+        {recMeta && (
+          <div className="mb-3 rounded-xl border vyro-border bg-surface px-3.5 py-2 text-xs text-ink-secondary flex items-center justify-between">
+            <span>
+              Two-Tower Ranking:{" "}
+              <strong className="text-brand-pulse">
+                {recMeta.personalized ? `Cá nhân hóa (${recMeta.signals} tín hiệu)` : "Xu hướng chung"}
+              </strong>
+            </span>
+          </div>
+        )}
         {loading ? (
           <div className="space-y-5">
             {[1, 2].map((i) => (

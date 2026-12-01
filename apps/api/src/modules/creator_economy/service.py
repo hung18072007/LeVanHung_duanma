@@ -14,6 +14,7 @@ from core_shared.exceptions import (
     ValidationAppError,
 )
 from modules.creator_economy.models import (
+    CommerceOrder,
     CommerceProduct,
     CreatorDailyStat,
     CreatorSubscription,
@@ -23,8 +24,10 @@ from modules.creator_economy.models import (
     WalletLedgerEntry,
 )
 from modules.creator_economy.schemas import (
+    CommerceOrderOut,
     CommerceProductInput,
     CommerceProductOut,
+    CreateCommerceOrderRequest,
     CreatorAnalyticsOverviewOut,
     CreatorAnalyticsSummaryOut,
     DailyStatPointOut,
@@ -762,3 +765,241 @@ class CreatorEconomyService:
             )
             for tag, prod in rows
         ]
+
+    @staticmethod
+    def _to_order_out(row: CommerceOrder) -> CommerceOrderOut:
+        return CommerceOrderOut(
+            id=row.id,
+            buyer_id=row.buyer_id,
+            seller_id=row.seller_id,
+            product_id=row.product_id,
+            post_id=row.post_id,
+            affiliate_creator_id=row.affiliate_creator_id,
+            quantity=int(row.quantity),
+            unit_price=int(row.unit_price),
+            total_amount=int(row.total_amount),
+            affiliate_commission=int(row.affiliate_commission),
+            status=row.status,
+            shipping_address=row.shipping_address,
+            idempotency_key=row.idempotency_key,
+            created_at=row.created_at,
+        )
+
+    async def create_commerce_order(
+        self,
+        buyer_id: uuid.UUID,
+        payload: CreateCommerceOrderRequest,
+        idempotency_key: str,
+    ) -> CommerceOrderOut:
+        order_key = f"order:{idempotency_key}"
+        existing = (
+            await self._session.execute(
+                select(CommerceOrder).where(CommerceOrder.idempotency_key == order_key)
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            if existing.buyer_id != buyer_id:
+                raise ConflictError(
+                    code="IDEMPOTENCY_KEY_CONFLICT",
+                    message="Idempotency-Key đã được dùng cho đơn hàng khác.",
+                )
+            return self._to_order_out(existing)
+
+        product = (
+            await self._session.execute(
+                select(CommerceProduct).where(
+                    CommerceProduct.id == payload.product_id,
+                    CommerceProduct.status == "ACTIVE",
+                )
+            )
+        ).scalar_one_or_none()
+        if product is None:
+            raise NotFoundError(
+                code="PRODUCT_NOT_FOUND", message="Không tìm thấy sản phẩm đang mở bán."
+            )
+        if product.seller_id == buyer_id:
+            raise ValidationAppError(
+                code="SELF_ORDER_FORBIDDEN",
+                message="Không thể tự đặt mua sản phẩm của chính mình.",
+            )
+
+        affiliate_creator_id: uuid.UUID | None = None
+        commission = 0
+        unit_price = int(product.price_amount)
+        total_amount = unit_price * payload.quantity
+
+        if payload.post_id is not None:
+            tag_exists = (
+                await self._session.execute(
+                    select(PostProductTag.product_id).where(
+                        PostProductTag.post_id == payload.post_id,
+                        PostProductTag.product_id == product.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if tag_exists is not None:
+                author_id = await self._feed.get_post_author_id(payload.post_id)
+                if author_id is not None and author_id not in (product.seller_id, buyer_id):
+                    affiliate_creator_id = author_id
+                    commission = total_amount // 10
+
+        seller_net = total_amount - commission
+        wallet_ids = {buyer_id, product.seller_id}
+        if affiliate_creator_id is not None:
+            wallet_ids.add(affiliate_creator_id)
+        for uid in sorted(wallet_ids, key=str):
+            await self._get_or_create_wallet(uid, for_update=True)
+
+        res = await self._session.execute(
+            update(CreatorWallet)
+            .where(
+                CreatorWallet.user_id == buyer_id,
+                CreatorWallet.available_balance >= total_amount,
+            )
+            .values(available_balance=CreatorWallet.available_balance - total_amount)
+        )
+        if int(getattr(res, "rowcount", 0) or 0) != 1:
+            await self._session.rollback()
+            raise ValidationAppError(
+                code="INSUFFICIENT_BALANCE",
+                message="Số dư Ví VYRO không đủ để thanh toán đơn hàng này.",
+            )
+
+        await self._session.execute(
+            update(CreatorWallet)
+            .where(CreatorWallet.user_id == product.seller_id)
+            .values(available_balance=CreatorWallet.available_balance + seller_net)
+        )
+        if affiliate_creator_id is not None and commission > 0:
+            await self._session.execute(
+                update(CreatorWallet)
+                .where(CreatorWallet.user_id == affiliate_creator_id)
+                .values(available_balance=CreatorWallet.available_balance + commission)
+            )
+
+        order_id = generate_uuid7()
+        order = CommerceOrder(
+            id=order_id,
+            buyer_id=buyer_id,
+            seller_id=product.seller_id,
+            product_id=product.id,
+            post_id=payload.post_id,
+            affiliate_creator_id=affiliate_creator_id,
+            quantity=payload.quantity,
+            unit_price=unit_price,
+            total_amount=total_amount,
+            affiliate_commission=commission,
+            status="PAID",
+            shipping_address=payload.shipping_address.strip(),
+            idempotency_key=order_key,
+        )
+        self._session.add(order)
+
+        buyer_bal = int(
+            (
+                await self._session.execute(
+                    select(CreatorWallet.available_balance).where(CreatorWallet.user_id == buyer_id)
+                )
+            ).scalar_one()
+        )
+        seller_bal = int(
+            (
+                await self._session.execute(
+                    select(CreatorWallet.available_balance).where(
+                        CreatorWallet.user_id == product.seller_id
+                    )
+                )
+            ).scalar_one()
+        )
+
+        self._session.add(
+            WalletLedgerEntry(
+                id=generate_uuid7(),
+                wallet_user_id=buyer_id,
+                entry_type="ORDER_OUT",
+                amount=-total_amount,
+                balance_after=buyer_bal,
+                reference_id=order_id,
+                counterparty_user_id=product.seller_id,
+                note=f"Thanh toán {payload.quantity}x {product.title[:80]}",
+                idempotency_key=f"{order_key}:buyer",
+            )
+        )
+        self._session.add(
+            WalletLedgerEntry(
+                id=generate_uuid7(),
+                wallet_user_id=product.seller_id,
+                entry_type="ORDER_IN",
+                amount=seller_net,
+                balance_after=seller_bal,
+                reference_id=order_id,
+                counterparty_user_id=buyer_id,
+                note=f"Doanh thu bán {payload.quantity}x {product.title[:80]}",
+                idempotency_key=f"{order_key}:seller",
+            )
+        )
+        if affiliate_creator_id is not None and commission > 0:
+            aff_bal = int(
+                (
+                    await self._session.execute(
+                        select(CreatorWallet.available_balance).where(
+                            CreatorWallet.user_id == affiliate_creator_id
+                        )
+                    )
+                ).scalar_one()
+            )
+            self._session.add(
+                WalletLedgerEntry(
+                    id=generate_uuid7(),
+                    wallet_user_id=affiliate_creator_id,
+                    entry_type="AD_SHARE",
+                    amount=commission,
+                    balance_after=aff_bal,
+                    reference_id=order_id,
+                    counterparty_user_id=buyer_id,
+                    note=f"Hoa hồng Affiliate 10% từ {product.title[:80]}",
+                    idempotency_key=f"{order_key}:aff",
+                )
+            )
+
+        await self._session.commit()
+        return self._to_order_out(order)
+
+    async def list_commerce_orders(self, user_id: uuid.UUID) -> list[CommerceOrderOut]:
+        rows = (
+            (
+                await self._session.execute(
+                    select(CommerceOrder)
+                    .where(
+                        (CommerceOrder.buyer_id == user_id)
+                        | (CommerceOrder.seller_id == user_id)
+                        | (CommerceOrder.affiliate_creator_id == user_id)
+                    )
+                    .order_by(CommerceOrder.created_at.desc())
+                    .limit(50)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return [self._to_order_out(r) for r in rows]
+
+    async def fulfill_commerce_order(
+        self, seller_id: uuid.UUID, order_id: uuid.UUID
+    ) -> CommerceOrderOut:
+        order = (
+            await self._session.execute(select(CommerceOrder).where(CommerceOrder.id == order_id))
+        ).scalar_one_or_none()
+        if order is None:
+            raise NotFoundError(code="ORDER_NOT_FOUND", message="Không tìm thấy đơn hàng.")
+        if order.seller_id != seller_id:
+            raise ForbiddenError(
+                code="NOT_ORDER_SELLER", message="Chỉ người bán mới được cập nhật trạng thái đơn."
+            )
+        if order.status != "PAID":
+            raise ConflictError(
+                code="ORDER_STATUS_CONFLICT", message="Chỉ đơn PAID mới có thể xác nhận giao."
+            )
+        order.status = "FULFILLED"
+        await self._session.commit()
+        return self._to_order_out(order)

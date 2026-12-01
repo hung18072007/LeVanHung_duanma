@@ -8,8 +8,10 @@ from core_shared.database import get_db_session
 from core_shared.exceptions import ValidationAppError
 from core_shared.schemas import ApiResponse
 from modules.creator_economy.schemas import (
+    CommerceOrderOut,
     CommerceProductInput,
     CommerceProductOut,
+    CreateCommerceOrderRequest,
     CreatorAnalyticsOverviewOut,
     GiftReceiptOut,
     PayoutRequestOut,
@@ -201,3 +203,37 @@ async def get_post_product_tags(
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[list[PostProductTagOut]]:
     return ApiResponse.ok(await CreatorEconomyService(session).list_post_product_tags(post_id))
+
+
+@router.post("/commerce/orders", response_model=ApiResponse[CommerceOrderOut])
+async def create_commerce_order(
+    payload: CreateCommerceOrderRequest,
+    idempotency_key_header: str | None = Header(default=None, alias="Idempotency-Key"),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[CommerceOrderOut]:
+    key = _resolve_idempotency_key(idempotency_key_header, payload.idempotency_key)
+    return ApiResponse.ok(
+        await CreatorEconomyService(session).create_commerce_order(current_user.id, payload, key)
+    )
+
+
+@router.get("/commerce/orders", response_model=ApiResponse[list[CommerceOrderOut]])
+async def list_commerce_orders(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[list[CommerceOrderOut]]:
+    return ApiResponse.ok(
+        await CreatorEconomyService(session).list_commerce_orders(current_user.id)
+    )
+
+
+@router.patch("/commerce/orders/{order_id}/fulfill", response_model=ApiResponse[CommerceOrderOut])
+async def fulfill_commerce_order(
+    order_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[CommerceOrderOut]:
+    return ApiResponse.ok(
+        await CreatorEconomyService(session).fulfill_commerce_order(current_user.id, order_id)
+    )

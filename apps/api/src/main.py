@@ -24,6 +24,7 @@ from modules.messaging.router import router as messaging_router
 from modules.messaging.ws_router import ws_router
 from modules.notifications.handlers import register_notification_handlers
 from modules.notifications.router import router as notifications_router
+from modules.recommendations.router import router as recommendations_router
 from modules.social_feed.router import router as feed_router
 from modules.studio.router import router as studio_router
 from modules.system_configs.router import router as system_router
@@ -112,6 +113,7 @@ def create_app() -> FastAPI:
     app.include_router(media_router, prefix=settings.api_prefix)
     app.include_router(studio_router, prefix=settings.api_prefix)
     app.include_router(feed_router, prefix=settings.api_prefix)
+    app.include_router(recommendations_router, prefix=settings.api_prefix)
     app.include_router(messaging_router, prefix=settings.api_prefix)
     app.include_router(notifications_router, prefix=settings.api_prefix)
     app.include_router(ai_router, prefix=settings.api_prefix)

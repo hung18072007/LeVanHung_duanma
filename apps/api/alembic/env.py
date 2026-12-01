@@ -14,6 +14,7 @@ from modules.creator_economy import models as creator_models  # noqa: F401
 from modules.media_pipeline import models as media_models  # noqa: F401
 from modules.messaging import models as messaging_models  # noqa: F401
 from modules.notifications import models as notif_models  # noqa: F401
+from modules.recommendations import models as rec_models  # noqa: F401
 from modules.social_feed import models as feed_models  # noqa: F401
 from modules.studio import models as studio_models  # noqa: F401
 from modules.users_auth import models as user_models  # noqa: F401

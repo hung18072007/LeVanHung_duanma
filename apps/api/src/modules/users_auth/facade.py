@@ -243,4 +243,12 @@ class UsersFacade:
             utc_ts = ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts.astimezone(UTC)
             d = utc_ts.date()
             counts[d] = counts.get(d, 0) + 1
-        return counts
+        return {d: counts[d] for d in sorted(counts)}
+
+    async def get_personalized_feed_allowed(self, user_id: uuid.UUID) -> bool:
+        privacy = (
+            await self._session.execute(
+                select(UserPrivacySetting).where(UserPrivacySetting.user_id == user_id)
+            )
+        ).scalar_one_or_none()
+        return True if privacy is None else bool(privacy.allow_personalized_feed)
