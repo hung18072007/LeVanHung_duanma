@@ -14,8 +14,10 @@ const config: Config = {
           secondary: "var(--vyro-text-secondary)",
         },
         brand: {
-          indigo: "#6D5DFB",
-          pulse: "#00E5C3",
+          indigo: "#8B5CF6",
+          violet: "#7C3AED",
+          pulse: "#22D3EE",
+          cyan: "#06B6D4",
           coral: "#FF5C7C",
         },
       },

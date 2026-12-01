@@ -57,6 +57,7 @@ class RegisterResponse(BaseModel):
     username: str
     status: str
     verification_sent: bool
+    dev_otp_preview: str | None = None
 
 
 class VerifyEmailRequest(BaseModel):

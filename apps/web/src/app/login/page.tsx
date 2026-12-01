@@ -16,10 +16,15 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needsVerify, setNeedsVerify] = useState(false);
+  const [verifyEmail, setVerifyEmail] = useState("");
+  const [otpInput, setOtpInput] = useState("");
+  const [devOtp, setDevOtp] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNeedsVerify(false);
     setLoading(true);
     try {
       const res = await apiFetch<AuthTokenOut>("/auth/login", {
@@ -27,6 +32,10 @@ export default function LoginPage() {
         body: JSON.stringify({ identifier, password }),
       });
       if (!res.success || !res.data) {
+        if (res.error?.code === "EMAIL_NOT_VERIFIED") {
+          setNeedsVerify(true);
+          if (identifier.includes("@")) setVerifyEmail(identifier.trim().toLowerCase());
+        }
         setError(res.error?.message || "Đăng nhập thất bại.");
         return;
       }
@@ -37,6 +46,45 @@ export default function LoginPage() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSendOtp = async () => {
+    setError(null);
+    const target = (verifyEmail || identifier).trim();
+    if (!target) return;
+    const res = await apiFetch<{
+      sent: boolean;
+      email?: string | null;
+      dev_otp_preview?: string | null;
+    }>("/auth/resend-verification", {
+      method: "POST",
+      body: JSON.stringify({ email: target }),
+    });
+    if (!res.success) {
+      setError(res.error?.message || "Không thể gửi lại mã OTP.");
+      return;
+    }
+    if (res.data?.email) setVerifyEmail(res.data.email);
+    setDevOtp(res.data?.dev_otp_preview ?? null);
+  };
+
+  const handleVerifyInline = async () => {
+    setError(null);
+    const targetEmail = verifyEmail.trim().toLowerCase();
+    if (!targetEmail || !otpInput.trim()) {
+      setError("Vui lòng nhập Email và mã OTP 6 chữ số.");
+      return;
+    }
+    const res = await apiFetch<AuthTokenOut>("/auth/verify-email", {
+      method: "POST",
+      body: JSON.stringify({ email: targetEmail, token: otpInput.trim() }),
+    });
+    if (!res.success || !res.data) {
+      setError(res.error?.message || "Mã OTP không hợp lệ hoặc đã hết hạn.");
+      return;
+    }
+    setAuthSession(res.data);
+    router.push("/feed");
   };
 
   const handleGoogleOAuth = async () => {
@@ -122,6 +170,36 @@ export default function LoginPage() {
             Đăng nhập
           </Button>
         </form>
+
+        {needsVerify && (
+          <div className="mt-4 rounded-2xl border border-brand-pulse/40 bg-brand-pulse/10 p-4 space-y-3 text-xs">
+            <p className="font-semibold text-ink-primary">
+              Tài khoản đang chờ xác thực Email
+            </p>
+            <div className="flex gap-2">
+              <Button type="button" size="sm" variant="secondary" onClick={() => void handleSendOtp()}>
+                Nhận / Gửi lại mã OTP
+              </Button>
+            </div>
+            {devOtp && (
+              <p className="font-mono text-brand-pulse">
+                Chế độ Dev OTP: <strong>{devOtp}</strong>
+              </p>
+            )}
+            <div className="grid grid-cols-3 gap-2">
+              <div className="col-span-2">
+                <Input
+                  placeholder="Nhập mã OTP 6 số"
+                  value={otpInput}
+                  onChange={(e) => setOtpInput(e.target.value)}
+                />
+              </div>
+              <Button type="button" size="sm" onClick={() => void handleVerifyInline()}>
+                Xác thực
+              </Button>
+            </div>
+          </div>
+        )}
 
         <div className="mt-5 flex items-center justify-between text-xs text-ink-secondary">
           <Link href="/feed" className="hover:text-ink-primary">

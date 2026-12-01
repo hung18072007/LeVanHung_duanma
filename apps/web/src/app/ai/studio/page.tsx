@@ -63,7 +63,10 @@ export default function AIStudioPage() {
   const [visibility, setVisibility] = useState<"PUBLIC" | "FOLLOWERS" | "PRIVATE">("PUBLIC");
   const [result, setResult] = useState<AgentInvokeOut | null>(null);
   const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<{
+    text: string;
+    postId?: string;
+  } | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -129,9 +132,12 @@ export default function AIStudioPage() {
       setError(res.error?.message || "Xác nhận hành động thất bại.");
       return;
     }
-    setActionMessage(
-      `Đã xác nhận & thực thi (${res.data.status}): ${JSON.stringify(res.data.result)}`
-    );
+    const postId =
+      typeof res.data.result?.post_id === "string" ? res.data.result.post_id : undefined;
+    setActionMessage({
+      text: `Đã xác nhận & thực thi thành công (${res.data.status}).`,
+      postId,
+    });
     await loadStudioData();
   };
 
@@ -141,7 +147,7 @@ export default function AIStudioPage() {
       method: "POST",
     });
     if (res.success) {
-      setActionMessage("Đã hủy bỏ hành động đề xuất.");
+      setActionMessage({ text: "Đã hủy bỏ hành động đề xuất." });
       await loadStudioData();
     }
   };
@@ -287,8 +293,16 @@ export default function AIStudioPage() {
             </p>
 
             {actionMessage && (
-              <div className="rounded-xl border border-green-500/40 bg-green-500/10 px-3 py-2 text-xs text-green-300">
-                {actionMessage}
+              <div className="rounded-xl border border-green-500/40 bg-green-500/10 px-3 py-2 text-xs text-green-300 flex flex-wrap items-center justify-between gap-2 break-words">
+                <span>{actionMessage.text}</span>
+                {actionMessage.postId && (
+                  <Link
+                    href={`/post/${actionMessage.postId}`}
+                    className="font-semibold underline text-brand-pulse"
+                  >
+                    Xem bài viết
+                  </Link>
+                )}
               </div>
             )}
 
@@ -310,7 +324,7 @@ export default function AIStudioPage() {
                         {new Date(act.expires_at).toLocaleTimeString("vi-VN")}
                       </span>
                     </div>
-                    <p className="text-ink-primary">{act.summary_text}</p>
+                    <p className="text-ink-primary break-words line-clamp-3">{act.summary_text}</p>
                     <div className="flex gap-2 pt-1">
                       <Button
                         size="sm"

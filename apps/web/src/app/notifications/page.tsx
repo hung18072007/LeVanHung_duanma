@@ -76,7 +76,7 @@ export default function NotificationsPage() {
 
   if (!authLoading && !user) {
     return (
-      <AppShell activeNav="feed">
+      <AppShell activeNav="notifications">
         <div className="mx-auto max-w-md p-8 text-center">
           <Link href="/login">
             <Button>Đăng nhập để xem Thông báo</Button>
@@ -87,7 +87,7 @@ export default function NotificationsPage() {
   }
 
   return (
-    <AppShell activeNav="feed">
+    <AppShell activeNav="notifications">
       <div className="mx-auto max-w-2xl px-4 py-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="font-display text-2xl font-bold flex items-center gap-2">

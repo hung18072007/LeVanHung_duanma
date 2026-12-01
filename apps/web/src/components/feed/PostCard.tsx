@@ -162,6 +162,7 @@ export function PostCard({
             <button
               type="button"
               onClick={() => onLike(post)}
+              aria-label={`Thích bài viết (${post.likes_count})`}
               className={cn(
                 "inline-flex items-center gap-1.5 transition-colors hover:text-brand-coral",
                 post.is_liked && "text-brand-coral font-semibold"
@@ -174,6 +175,7 @@ export function PostCard({
             <button
               type="button"
               onClick={() => onOpenComments(post)}
+              aria-label={`Bình luận (${post.comments_count})`}
               className="inline-flex items-center gap-1.5 transition-colors hover:text-ink-primary"
             >
               <MessageCircle className="h-4 w-4" />
@@ -183,6 +185,7 @@ export function PostCard({
             <button
               type="button"
               onClick={() => onShare(post)}
+              aria-label={`Chia sẻ bài viết (${post.shares_count})`}
               className="inline-flex items-center gap-1.5 transition-colors hover:text-brand-pulse"
             >
               <Share2 className="h-4 w-4" />

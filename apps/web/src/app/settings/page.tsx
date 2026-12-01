@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { LoadingState } from "@/components/feedback/States";
 import { AppShell } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -14,7 +15,7 @@ import { useAuth } from "@/lib/auth-store";
 
 export default function SettingsPage() {
   const router = useRouter();
-  const { user, logout } = useAuth();
+  const { user, loading: authLoading, logout } = useAuth();
   const [privacy, setPrivacy] = useState<PrivacySettingsOut | null>(null);
   const [savedToast, setSavedToast] = useState<string | null>(null);
   const [deleteModal, setDeleteModal] = useState(false);
@@ -69,9 +70,19 @@ export default function SettingsPage() {
     router.push("/");
   };
 
+  if (authLoading) {
+    return (
+      <AppShell activeNav="settings">
+        <div className="mx-auto max-w-2xl px-4 py-8">
+          <LoadingState label="Đang tải cài đặt..." />
+        </div>
+      </AppShell>
+    );
+  }
+
   if (!user) {
     return (
-      <AppShell activeNav="profile">
+      <AppShell activeNav="settings">
         <div className="mx-auto max-w-md p-8 text-center">
           <Link href="/login">
             <Button>Đăng nhập để vào Cài đặt</Button>
@@ -82,7 +93,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <AppShell activeNav="profile">
+    <AppShell activeNav="settings">
       <div className="mx-auto max-w-2xl px-4 py-6 space-y-6">
         <div className="flex items-center justify-between">
           <h1 className="font-display text-2xl font-bold flex items-center gap-2">
@@ -169,7 +180,7 @@ export default function SettingsPage() {
           </div>
           <div className="flex items-center justify-between border-t vyro-border pt-3">
             <span className="text-sm text-amber-300">Vô hiệu hóa tạm thời tài khoản</span>
-            <Button variant="ghost" size="sm" onClick={handleDeactivate}>
+            <Button variant="secondary" size="sm" onClick={handleDeactivate}>
               Vô hiệu hóa
             </Button>
           </div>

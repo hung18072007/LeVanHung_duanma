@@ -192,16 +192,21 @@ class UsersAuthService:
             username=user.username,
             status=user.status,
             verification_sent=True,
+            dev_otp_preview=otp if get_settings().app_env == "development" else None,
         )
 
-    async def resend_verification(self, email: str) -> None:
+    async def resend_verification(self, email_or_username: str) -> tuple[str | None, str | None]:
+        ident = email_or_username.strip().lower().lstrip("@")
         user = (
             await self._session.execute(
-                select(User).where(User.email == email, User.deleted_at.is_(None))
+                select(User).where(
+                    or_(User.email == ident, User.username == ident),
+                    User.deleted_at.is_(None),
+                )
             )
         ).scalar_one_or_none()
         if user is None or user.status != "PENDING_VERIFY":
-            return
+            return None, None
         otp = generate_otp_code(6)
         await self._create_verification_token(user.id, "EMAIL_VERIFY", otp)
         await self._session.commit()
@@ -213,6 +218,8 @@ class UsersAuthService:
                 code=otp,
             )
         )
+        dev_otp = otp if get_settings().app_env == "development" else None
+        return user.email, dev_otp
 
     async def verify_email(
         self,

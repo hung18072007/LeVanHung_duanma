@@ -204,7 +204,19 @@ export async function apiFetch<T>(
     }
   }
 
-  return (await res.json()) as ApiResponse<T>;
+  try {
+    return (await res.json()) as ApiResponse<T>;
+  } catch {
+    return {
+      success: false,
+      data: null,
+      error: {
+        code: `HTTP_${res.status}`,
+        message: "Máy chủ trả về phản hồi không hợp lệ.",
+      },
+      meta: { request_id: "client-fallback" },
+    };
+  }
 }
 
 async function tryRefreshToken(): Promise<boolean> {

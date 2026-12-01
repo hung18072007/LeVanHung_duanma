@@ -3,21 +3,23 @@
 @tailwind utilities;
 
 :root {
-  --vyro-bg-canvas: #09090d;
-  --vyro-bg-surface: #12131a;
-  --vyro-bg-elevated: #1b1d27;
-  --vyro-text-primary: #f4f5f8;
-  --vyro-text-secondary: #9ca3af;
+  --vyro-bg-canvas: #09090f;
+  --vyro-bg-surface: #12121c;
+  --vyro-bg-elevated: #1b1b29;
+  --vyro-text-primary: #ffffff;
+  --vyro-text-secondary: #a1a1aa;
   --vyro-border-subtle: rgba(255, 255, 255, 0.08);
+  --vyro-hover-overlay: rgba(255, 255, 255, 0.06);
 }
 
 .theme-light {
-  --vyro-bg-canvas: #f8f9fc;
+  --vyro-bg-canvas: #f7f8fc;
   --vyro-bg-surface: #ffffff;
-  --vyro-bg-elevated: #eef0f6;
+  --vyro-bg-elevated: #eef0f7;
   --vyro-text-primary: #11131a;
   --vyro-text-secondary: #525866;
-  --vyro-border-subtle: rgba(17, 19, 26, 0.08);
+  --vyro-border-subtle: rgba(17, 19, 26, 0.1);
+  --vyro-hover-overlay: rgba(17, 19, 26, 0.05);
 }
 
 html,
@@ -26,8 +28,29 @@ body {
   color: var(--vyro-text-primary);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overflow-x: clip;
 }
 
 .vyro-border {
   border-color: var(--vyro-border-subtle);
+}
+
+.vyro-glass {
+  background-color: color-mix(in srgb, var(--vyro-bg-surface) 88%, transparent);
+  backdrop-filter: blur(14px);
+}
+
+.safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

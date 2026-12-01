@@ -71,16 +71,22 @@ async def register(
     return ApiResponse.ok(result)
 
 
-@auth_router.post("/resend-verification", response_model=ApiResponse[dict[str, bool]])
+@auth_router.post("/resend-verification", response_model=ApiResponse[dict[str, object]])
 async def resend_verification(
     payload: ResendVerificationRequest,
     request: Request,
     session: AsyncSession = Depends(get_db_session),
-) -> ApiResponse[dict[str, bool]]:
+) -> ApiResponse[dict[str, object]]:
     ip = _client_ip(request) or "unknown"
     await rate_limiter.check(f"rl:auth:resend:{ip}", limit=5, window_seconds=900)
-    await UsersAuthService(session).resend_verification(payload.email)
-    return ApiResponse.ok({"sent": True})
+    resolved_email, dev_otp = await UsersAuthService(session).resend_verification(payload.email)
+    return ApiResponse.ok(
+        {
+            "sent": True,
+            "email": resolved_email,
+            "dev_otp_preview": dev_otp,
+        }
+    )
 
 
 @auth_router.post("/verify-email", response_model=ApiResponse[AuthTokenOut])

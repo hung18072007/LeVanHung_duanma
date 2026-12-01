@@ -18,6 +18,7 @@ export default function RegisterPage() {
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [otp, setOtp] = useState("");
+  const [devOtp, setDevOtp] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,7 +34,7 @@ export default function RegisterPage() {
     setError(null);
     setLoading(true);
     try {
-      const res = await apiFetch("/auth/register", {
+      const res = await apiFetch<{ dev_otp_preview?: string | null }>("/auth/register", {
         method: "POST",
         body: JSON.stringify({
           email,
@@ -46,6 +47,7 @@ export default function RegisterPage() {
         setError(res.error?.message || "Đăng ký thất bại.");
         return;
       }
+      setDevOtp(res.data?.dev_otp_preview ?? null);
       setStep("OTP");
     } catch {
       setError("Không thể kết nối máy chủ.");
@@ -157,6 +159,20 @@ export default function RegisterPage() {
             <p className="mt-1 text-sm text-ink-secondary">
               Nhập mã OTP 6 chữ số đã gửi tới <strong className="text-ink-primary">{email}</strong>.
             </p>
+            {devOtp && (
+              <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-brand-pulse/40 bg-brand-pulse/10 px-3.5 py-2.5 text-xs">
+                <span>
+                  Chế độ Dev: Mã OTP là <strong className="font-mono text-brand-pulse">{devOtp}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setOtp(devOtp)}
+                  className="rounded-lg bg-brand-pulse px-2.5 py-1 font-semibold text-[#09090D]"
+                >
+                  Điền nhanh
+                </button>
+              </div>
+            )}
             <form onSubmit={handleVerifyOtp} className="mt-5 space-y-4">
               <Input
                 label="Mã OTP"

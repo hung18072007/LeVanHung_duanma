@@ -14,7 +14,10 @@ import {
 import { useCallback, useEffect, useState } from "react";
 
 import { AppShell } from "@/components/shell/AppShell";
+import { ErrorState } from "@/components/feedback/States";
+import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { Tabs } from "@/components/ui/Tabs";
 import { apiFetch } from "@/lib/api-client";
 
 interface AdminOverview {
@@ -78,6 +81,9 @@ interface AdminPayoutItem {
 }
 
 export default function AdminDashboardPage() {
+  const [activeTab, setActiveTab] = useState<"moderation" | "ai_storage" | "payouts" | "audits">(
+    "moderation"
+  );
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [aiOverview, setAiOverview] = useState<AdminAIOverview | null>(null);
   const [storageSummary, setStorageSummary] = useState<AdminStorageSummary | null>(null);
@@ -172,9 +178,7 @@ export default function AdminDashboardPage() {
         </div>
 
         {error ? (
-          <div className="rounded-2xl border border-red-500/40 bg-red-500/10 p-6 text-sm text-red-300">
-            {error}
-          </div>
+          <ErrorState message={error} onRetry={() => void loadAdminData()} />
         ) : (
           <>
             {overview && (
@@ -202,12 +206,27 @@ export default function AdminDashboardPage() {
               </div>
             )}
 
-            {aiOverview && (
+            <Tabs
+              active={activeTab}
+              onChange={setActiveTab}
+              layoutId="admin-sections-tabs"
+              items={[
+                { id: "moderation", label: "Kiểm duyệt", count: reports.length },
+                { id: "ai_storage", label: "AI & Storage" },
+                { id: "payouts", label: "Rút tiền & Cấu hình", count: payouts.length },
+                { id: "audits", label: "Audit Logs", count: audits.length },
+              ]}
+            />
+
+            {activeTab === "ai_storage" && aiOverview && (
               <section className="rounded-3xl border vyro-border bg-surface p-5 flex flex-wrap items-center justify-between gap-4">
                 <div className="space-y-1">
                   <h2 className="font-display text-base font-semibold flex items-center gap-2">
                     <Bot className="h-4 w-4 text-brand-pulse" />
                     AI Studio Usage &amp; Kill-Switch
+                    <Badge variant={aiOverview.ai_enabled ? "success" : "coral"}>
+                      {aiOverview.ai_enabled ? "ACTIVE" : "DISABLED"}
+                    </Badge>
                   </h2>
                   <p className="text-xs text-ink-secondary font-mono">
                     24h: {aiOverview.total_requests_24h} req • {aiOverview.total_tokens_24h} tokens •
@@ -226,63 +245,87 @@ export default function AdminDashboardPage() {
               </section>
             )}
 
-            <div className="grid gap-6 lg:grid-cols-2">
-              {storageSummary && (
-                <section className="rounded-3xl border vyro-border bg-surface p-5 flex items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <h2 className="font-display text-base font-semibold flex items-center gap-2">
-                      <HardDrive className="h-4 w-4 text-brand-pulse" />
-                      Quản lý Storage &amp; File mồ côi
-                    </h2>
-                    <p className="text-xs text-ink-secondary font-mono">
-                      Tổng: {storageSummary.total_assets} tệp ({(storageSummary.total_bytes / 1024 / 1024).toFixed(2)} MB) •
-                      Rác chờ dọn: {storageSummary.stale_orphan_count}
-                    </p>
-                  </div>
-                  <Button size="sm" variant="secondary" onClick={() => void cleanupStorage()}>
-                    <Trash2 className="h-3.5 w-3.5" /> Dọn file rác
-                  </Button>
-                </section>
-              )}
+            {activeTab === "ai_storage" && storageSummary && (
+              <section className="rounded-3xl border vyro-border bg-surface p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h2 className="font-display text-base font-semibold flex items-center gap-2">
+                    <HardDrive className="h-4 w-4 text-brand-pulse" />
+                    Quản lý Storage &amp; File mồ côi
+                  </h2>
+                  <p className="text-xs text-ink-secondary font-mono">
+                    Tổng: {storageSummary.total_assets} tệp (
+                    {(storageSummary.total_bytes / 1024 / 1024).toFixed(2)} MB) • Rác chờ dọn:{" "}
+                    {storageSummary.stale_orphan_count}
+                  </p>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => void cleanupStorage()}>
+                  <Trash2 className="h-3.5 w-3.5" /> Dọn file rác
+                </Button>
+              </section>
+            )}
 
-              <section className="rounded-3xl border vyro-border bg-surface p-5 space-y-3">
-                <h2 className="font-display text-base font-semibold flex items-center gap-2">
-                  <Coins className="h-4 w-4 text-amber-400" />
-                  Duyệt Rút tiền Creator ({payouts.length})
-                </h2>
-                {payouts.length === 0 ? (
-                  <p className="text-xs text-ink-secondary">Không có yêu cầu rút tiền chờ duyệt.</p>
-                ) : (
-                  payouts.map((p) => (
+            {activeTab === "payouts" && (
+              <div className="grid gap-6 lg:grid-cols-2">
+                <section className="rounded-3xl border vyro-border bg-surface p-5 space-y-3">
+                  <h2 className="font-display text-base font-semibold flex items-center gap-2">
+                    <Coins className="h-4 w-4 text-amber-400" />
+                    Duyệt Rút tiền Creator ({payouts.length})
+                  </h2>
+                  {payouts.length === 0 ? (
+                    <p className="text-xs text-ink-secondary">Không có yêu cầu rút tiền chờ duyệt.</p>
+                  ) : (
+                    payouts.map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between gap-3 rounded-2xl border vyro-border bg-elevated p-3 text-xs"
+                      >
+                        <div>
+                          <p className="font-mono font-semibold text-amber-300">
+                            {p.amount.toLocaleString("vi-VN")} ₫
+                          </p>
+                          <p className="text-ink-secondary">{p.destination_info}</p>
+                        </div>
+                        <div className="flex gap-2">
+                          <Button size="sm" onClick={() => void resolvePayout(p.id, "APPROVE")}>
+                            Duyệt
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() => void resolvePayout(p.id, "REJECT")}
+                          >
+                            Từ chối
+                          </Button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </section>
+
+                <section className="rounded-3xl border vyro-border bg-surface p-5 space-y-3">
+                  <h2 className="font-display text-base font-semibold flex items-center gap-2">
+                    <Sliders className="h-4 w-4 text-brand-pulse" />
+                    Cấu hình Hệ thống Động
+                  </h2>
+                  {configs.map((c) => (
                     <div
-                      key={p.id}
-                      className="flex items-center justify-between gap-3 rounded-2xl border vyro-border bg-elevated p-3 text-xs"
+                      key={c.config_key}
+                      className="flex items-center justify-between rounded-xl border vyro-border bg-elevated px-3.5 py-2.5 text-xs"
                     >
                       <div>
-                        <p className="font-mono font-semibold text-amber-300">
-                          {p.amount.toLocaleString("vi-VN")} ₫
-                        </p>
-                        <p className="text-ink-secondary">{p.destination_info}</p>
+                        <p className="font-mono text-ink-primary">{c.config_key}</p>
+                        <p className="text-ink-secondary">{c.description}</p>
                       </div>
-                      <div className="flex gap-2">
-                        <Button size="sm" onClick={() => void resolvePayout(p.id, "APPROVE")}>
-                          Duyệt
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => void resolvePayout(p.id, "REJECT")}
-                        >
-                          Từ chối
-                        </Button>
-                      </div>
+                      <span className="font-mono text-brand-pulse font-semibold">
+                        {String(c.config_value_json?.value ?? "")}
+                      </span>
                     </div>
-                  ))
-                )}
-              </section>
-            </div>
+                  ))}
+                </section>
+              </div>
+            )}
 
-            <div className="grid gap-6 lg:grid-cols-2">
+            {activeTab === "moderation" && (
               <section className="rounded-3xl border vyro-border bg-surface p-5 space-y-3">
                 <h2 className="font-display text-base font-semibold">Hàng đợi Báo cáo (OPEN)</h2>
                 {reports.length === 0 ? (
@@ -318,50 +361,31 @@ export default function AdminDashboardPage() {
                   ))
                 )}
               </section>
+            )}
 
+            {activeTab === "audits" && (
               <section className="rounded-3xl border vyro-border bg-surface p-5 space-y-3">
-                <h2 className="font-display text-base font-semibold flex items-center gap-2">
-                  <Sliders className="h-4 w-4 text-brand-pulse" />
-                  Cấu hình Hệ thống Động
-                </h2>
-                {configs.map((c) => (
-                  <div
-                    key={c.config_key}
-                    className="flex items-center justify-between rounded-xl border vyro-border bg-elevated px-3.5 py-2.5 text-xs"
-                  >
-                    <div>
-                      <p className="font-mono text-ink-primary">{c.config_key}</p>
-                      <p className="text-ink-secondary">{c.description}</p>
-                    </div>
-                    <span className="font-mono text-brand-pulse font-semibold">
-                      {String(c.config_value_json?.value ?? "")}
-                    </span>
+                <h2 className="font-display text-base font-semibold">Nhật ký Hoạt động (Audit Logs)</h2>
+                {audits.length === 0 ? (
+                  <p className="text-xs text-ink-secondary">Chưa có bản ghi nhật ký nào.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {audits.map((a) => (
+                      <div
+                        key={a.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border vyro-border bg-elevated px-3.5 py-2 text-xs"
+                      >
+                        <span className="font-mono text-brand-indigo">{a.action}</span>
+                        <span className="text-ink-secondary">{a.reason}</span>
+                        <span className="font-mono text-ink-secondary">
+                          {new Date(a.created_at).toLocaleString("vi-VN")}
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </section>
-            </div>
-
-            <section className="rounded-3xl border vyro-border bg-surface p-5 space-y-3">
-              <h2 className="font-display text-base font-semibold">Nhật ký Hoạt động (Audit Logs)</h2>
-              {audits.length === 0 ? (
-                <p className="text-xs text-ink-secondary">Chưa có bản ghi nhật ký nào.</p>
-              ) : (
-                <div className="space-y-2">
-                  {audits.map((a) => (
-                    <div
-                      key={a.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border vyro-border bg-elevated px-3.5 py-2 text-xs"
-                    >
-                      <span className="font-mono text-brand-indigo">{a.action}</span>
-                      <span className="text-ink-secondary">{a.reason}</span>
-                      <span className="font-mono text-ink-secondary">
-                        {new Date(a.created_at).toLocaleString("vi-VN")}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
+            )}
           </>
         )}
       </div>

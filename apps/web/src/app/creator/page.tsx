@@ -410,7 +410,7 @@ export default function CreatorDashboardPage() {
                   type="text"
                   value={payoutDest}
                   onChange={(e) => setPayoutDest(e.target.value)}
-                  placeholder="VCB / MoMo nhận..."
+                  placeholder="Số TK / MoMo..."
                   className="rounded-xl border vyro-border bg-elevated px-3 py-2 text-xs"
                 />
               </div>

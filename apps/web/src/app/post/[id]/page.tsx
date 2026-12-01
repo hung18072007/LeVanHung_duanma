@@ -154,44 +154,46 @@ export default function PostDetailPage() {
   }
 
   const isAuthor = user?.id === post.author.id;
+  const hasVisualMedia =
+    (post.post_type === "VIDEO" && Boolean(post.media[0])) ||
+    (post.post_type === "IMAGE" && post.media.length > 0);
 
   return (
     <AppShell activeNav="feed">
-      <div className="mx-auto max-w-6xl p-4 lg:p-6">
+      <div className={hasVisualMedia ? "mx-auto max-w-6xl p-4 lg:p-6" : "mx-auto max-w-3xl p-4 lg:p-6"}>
         <div className="grid gap-6 lg:grid-cols-12 rounded-3xl border vyro-border bg-surface overflow-hidden">
-          {/* Left Stage: Media or Text */}
-          <div className="lg:col-span-7 bg-black min-h-[360px] flex items-center justify-center">
-            {post.post_type === "VIDEO" && post.media[0] ? (
-              <div className="h-[72dvh] w-full">
-                <HlsVideoPlayer
-                  hlsUrl={post.media[0].hls_manifest_url}
-                  mp4Url={post.media[0].mp4_fallback_url || post.media[0].public_url}
-                  posterUrl={post.media[0].thumbnail_url}
-                  autoPlay
-                  muted={false}
-                />
-              </div>
-            ) : post.post_type === "IMAGE" && post.media.length > 0 ? (
-              <div className="grid gap-2 p-3 w-full max-h-[75dvh] overflow-y-auto">
-                {post.media.map((m) => (
-                  /* eslint-disable-next-line @next/next/no-img-element */
-                  <img
-                    key={m.media_id}
-                    src={m.public_url || m.thumbnail_url || ""}
-                    alt={m.alt_text || "VYRO"}
-                    className="w-full rounded-xl object-contain max-h-[65dvh]"
+          {hasVisualMedia && (
+            <div className="lg:col-span-7 bg-black min-h-[360px] flex items-center justify-center">
+              {post.post_type === "VIDEO" && post.media[0] ? (
+                <div className="h-[72dvh] w-full">
+                  <HlsVideoPlayer
+                    hlsUrl={post.media[0].hls_manifest_url}
+                    mp4Url={post.media[0].mp4_fallback_url || post.media[0].public_url}
+                    posterUrl={post.media[0].thumbnail_url}
+                    autoPlay
+                    muted={false}
                   />
-                ))}
-              </div>
-            ) : (
-              <div className="p-8 text-lg leading-relaxed text-ink-primary whitespace-pre-wrap">
-                {post.caption}
-              </div>
-            )}
-          </div>
+                </div>
+              ) : (
+                <div className="grid gap-2 p-3 w-full max-h-[75dvh] overflow-y-auto">
+                  {post.media.map((m) => (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      key={m.media_id}
+                      src={m.public_url || m.thumbnail_url || ""}
+                      alt={m.alt_text || "VYRO"}
+                      className="w-full rounded-xl object-contain max-h-[65dvh]"
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
-          {/* Right Panel: Author, Caption & 2-level Comments */}
-          <div className="lg:col-span-5 flex flex-col max-h-[82dvh] p-5">
+          {/* Details: Author, Caption & 2-level Comments */}
+          <div
+            className={`${hasVisualMedia ? "lg:col-span-5" : "lg:col-span-12"} flex flex-col max-h-[82dvh] p-5`}
+          >
             <div className="flex items-center justify-between border-b vyro-border pb-4">
               <Link href={`/u/${post.author.username}`} className="font-semibold hover:underline">
                 {post.author.display_name}{" "}

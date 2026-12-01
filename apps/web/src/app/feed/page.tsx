@@ -1,14 +1,19 @@
 "use client";
 
-import { RefreshCw, Search, Send, Sparkles } from "lucide-react";
+import { Copy, RefreshCw, Search, Send } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
+import { EmptyState, ErrorState } from "@/components/feedback/States";
 import { PostCard } from "@/components/feed/PostCard";
 import { AppShell } from "@/components/shell/AppShell";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { Modal } from "@/components/ui/Modal";
+import { FeedCardSkeleton } from "@/components/ui/Skeleton";
+import { Tabs } from "@/components/ui/Tabs";
+import { useToast } from "@/components/ui/Toast";
 import {
   apiFetch,
   type CommentOut,
@@ -17,7 +22,6 @@ import {
   type PostOut,
 } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-store";
-import { cn } from "@/lib/utils";
 
 interface RecommendationFeedOut {
   personalized: boolean;
@@ -25,9 +29,17 @@ interface RecommendationFeedOut {
   items: { post: PostOut; relevance_score: number; match_reason: string }[];
 }
 
+const FEED_TABS = [
+  { id: "for-you", label: "Cho bạn" },
+  { id: "recommended", label: "AI Gợi ý" },
+  { id: "following", label: "Theo dõi" },
+  { id: "trending", label: "Xu hướng" },
+] as const;
+
 export default function FeedPage() {
   const { user } = useAuth();
-  const [tab, setTab] = useState<"for-you" | "recommended" | "following">("for-you");
+  const { showToast } = useToast();
+  const [tab, setTab] = useState<"for-you" | "recommended" | "following" | "trending">("for-you");
   const [posts, setPosts] = useState<PostOut[]>([]);
   const [recMeta, setRecMeta] = useState<{ personalized: boolean; signals: number } | null>(null);
   const [trending, setTrending] = useState<HashtagOut[]>([]);
@@ -35,6 +47,7 @@ export default function FeedPage() {
   const [error, setError] = useState<string | null>(null);
   const [muted, setMuted] = useState(true);
   const [activePostId, setActivePostId] = useState<string | null>(null);
+  const [sharePost, setSharePost] = useState<PostOut | null>(null);
 
   // Comments Drawer State
   const [commentPost, setCommentPost] = useState<PostOut | null>(null);
@@ -69,7 +82,7 @@ export default function FeedPage() {
       }
 
       setRecMeta(null);
-      const endpoint = tab === "for-you" ? "/feed/for-you?limit=15" : "/feed/following?limit=15";
+      const endpoint = tab === "following" ? "/feed/following?limit=15" : "/feed/for-you?limit=24";
       const [feedRes, trendRes] = await Promise.all([
         apiFetch<PostOut[]>(endpoint),
         trendPromise,
@@ -78,8 +91,15 @@ export default function FeedPage() {
         setError(feedRes.error?.message || "Không thể tải bảng tin.");
         setPosts([]);
       } else {
-        setPosts(feedRes.data);
-        setActivePostId(feedRes.data[0]?.id ?? null);
+        const list =
+          tab === "trending"
+            ? [...feedRes.data].sort(
+                (a, b) =>
+                  b.views_count + b.likes_count * 2 - (a.views_count + a.likes_count * 2)
+              )
+            : feedRes.data;
+        setPosts(list);
+        setActivePostId(list[0]?.id ?? null);
       }
       if (trendRes.success && trendRes.data) {
         setTrending(trendRes.data);
@@ -133,8 +153,7 @@ export default function FeedPage() {
   };
 
   const handleShare = async (post: PostOut) => {
-    const shareUrl = `${window.location.origin}/post/${post.id}`;
-    if (navigator.clipboard) await navigator.clipboard.writeText(shareUrl).catch(() => {});
+    setSharePost(post);
     const res = await apiFetch<InteractionCountOut>(`/posts/${post.id}/share`, { method: "POST" });
     if (res.success && res.data) {
       setPosts((prev) =>
@@ -165,6 +184,9 @@ export default function FeedPage() {
         prev.map((p) =>
           p.id === commentPost.id ? { ...p, comments_count: p.comments_count + 1 } : p
         )
+      );
+      setCommentPost((prev) =>
+        prev ? { ...prev, comments_count: prev.comments_count + 1 } : prev
       );
     }
   };
@@ -225,51 +247,20 @@ export default function FeedPage() {
     <AppShell activeNav="feed" rightPanel={rightPanel}>
       <div className="mx-auto max-w-xl px-4 py-5">
         {/* Top Sticky Tab Switcher */}
-        <div className="sticky top-0 z-30 mb-5 flex items-center justify-between rounded-2xl border vyro-border bg-surface/90 px-3 py-2 backdrop-blur-lg">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setTab("for-you")}
-              className={cn(
-                "rounded-xl px-3.5 py-1.5 text-sm font-medium transition-colors",
-                tab === "for-you"
-                  ? "bg-brand-indigo text-white"
-                  : "text-ink-secondary hover:text-ink-primary"
-              )}
-            >
-              Dành cho bạn
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("recommended")}
-              className={cn(
-                "rounded-xl px-3 py-1.5 text-sm font-medium transition-colors inline-flex items-center gap-1",
-                tab === "recommended"
-                  ? "bg-brand-indigo text-white"
-                  : "text-ink-secondary hover:text-ink-primary"
-              )}
-            >
-              <Sparkles className="h-3.5 w-3.5" /> Đề xuất AI
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("following")}
-              className={cn(
-                "rounded-xl px-3.5 py-1.5 text-sm font-medium transition-colors",
-                tab === "following"
-                  ? "bg-brand-indigo text-white"
-                  : "text-ink-secondary hover:text-ink-primary"
-              )}
-            >
-              Đang theo dõi
-            </button>
-          </div>
+        <div className="sticky top-0 z-30 mb-5 flex items-center justify-between gap-2 rounded-2xl border vyro-border vyro-glass px-2.5 py-2">
+          <Tabs
+            items={FEED_TABS}
+            active={tab}
+            onChange={setTab}
+            layoutId="feed-main-tabs"
+            className="border-0 bg-transparent p-0"
+          />
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 shrink-0">
             <Link
               href="/search"
               aria-label="Tìm kiếm"
-              className="xl:hidden rounded-xl p-2 text-ink-secondary hover:bg-white/10"
+              className="hidden sm:inline-flex xl:hidden rounded-xl p-2 text-ink-secondary hover:bg-white/10"
             >
               <Search className="h-4 w-4" />
             </Link>
@@ -297,41 +288,34 @@ export default function FeedPage() {
         )}
         {loading ? (
           <div className="space-y-5">
-            {[1, 2].map((i) => (
-              <div
-                key={i}
-                className="h-[420px] rounded-3xl border vyro-border bg-surface animate-pulse"
-              />
-            ))}
+            <FeedCardSkeleton />
+            <FeedCardSkeleton />
           </div>
         ) : error ? (
-          <div className="rounded-3xl border vyro-border bg-surface p-8 text-center">
-            <p className="text-sm text-red-300">{error}</p>
-            <Button variant="secondary" className="mt-4" onClick={() => void loadFeed()}>
-              Thử lại
-            </Button>
-          </div>
+          <ErrorState message={error} onRetry={() => void loadFeed()} />
         ) : posts.length === 0 ? (
-          <div className="rounded-3xl border vyro-border bg-surface p-8 text-center">
-            <p className="font-display text-lg font-semibold">
-              {tab === "following"
+          <EmptyState
+            title={
+              tab === "following"
                 ? "Bạn chưa theo dõi nhà sáng tạo nào có bài mới"
-                : "Chưa có bài đăng nào trên bảng tin"}
-            </p>
-            <p className="mt-2 text-sm text-ink-secondary">
-              {user
+                : "Chưa có bài đăng nào trên bảng tin"
+            }
+            description={
+              user
                 ? "Hãy đăng bài viết đầu tiên hoặc khám phá thêm nội dung nổi bật."
-                : "Đăng nhập để tạo bài viết và theo dõi bạn bè."}
-            </p>
-            <div className="mt-5 flex justify-center gap-3">
-              <Link href={user ? "/create" : "/login"}>
-                <Button>{user ? "Tạo bài ngay" : "Đăng nhập"}</Button>
-              </Link>
-              <Link href="/explore">
-                <Button variant="secondary">Khám phá</Button>
-              </Link>
-            </div>
-          </div>
+                : "Đăng nhập để tạo bài viết và theo dõi bạn bè."
+            }
+            action={
+              <div className="flex justify-center gap-3">
+                <Link href={user ? "/create" : "/login"}>
+                  <Button>{user ? "Tạo bài ngay" : "Đăng nhập"}</Button>
+                </Link>
+                <Link href="/explore">
+                  <Button variant="secondary">Khám phá</Button>
+                </Link>
+              </div>
+            }
+          />
         ) : (
           <div className="space-y-6">
             {posts.map((post) => (
@@ -399,6 +383,43 @@ export default function FeedPage() {
           </p>
         )}
       </BottomSheet>
+
+      <Modal
+        open={Boolean(sharePost)}
+        onClose={() => setSharePost(null)}
+        title="Chia sẻ bài viết"
+        description={`Sao chép liên kết bài viết của @${sharePost?.author.username ?? "vyro"}`}
+      >
+        <div className="space-y-3">
+          <Input
+            readOnly
+            value={
+              sharePost && typeof window !== "undefined"
+                ? `${window.location.origin}/post/${sharePost.id}`
+                : ""
+            }
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setSharePost(null)}>
+              Đóng
+            </Button>
+            <Button
+              size="sm"
+              onClick={async () => {
+                if (sharePost && navigator.clipboard) {
+                  await navigator.clipboard.writeText(
+                    `${window.location.origin}/post/${sharePost.id}`
+                  );
+                  showToast({ title: "Đã sao chép liên kết", variant: "success" });
+                }
+                setSharePost(null);
+              }}
+            >
+              <Copy className="h-3.5 w-3.5" /> Sao chép
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </AppShell>
   );
 }

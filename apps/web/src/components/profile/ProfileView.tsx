@@ -164,10 +164,12 @@ export function ProfileView({ username }: { username: string }) {
                     <Button variant="secondary" size="sm" onClick={() => setEditOpen(true)}>
                       Chỉnh sửa hồ sơ
                     </Button>
-                    <Link href="/settings">
-                      <Button variant="ghost" size="sm" aria-label="Cài đặt">
-                        <Settings className="h-4 w-4" />
-                      </Button>
+                    <Link
+                      href="/settings"
+                      aria-label="Cài đặt"
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-ink-secondary hover:bg-white/5 hover:text-ink-primary transition-colors"
+                    >
+                      <Settings className="h-4 w-4" />
                     </Link>
                   </>
                 ) : user ? (
