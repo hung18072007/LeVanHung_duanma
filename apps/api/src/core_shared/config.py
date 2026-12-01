@@ -1,0 +1,55 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Cấu hình trung tâm cho VYRO Modular Monolith (đọc từ env)."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_env: Literal["development", "staging", "production", "test"] = "development"
+    app_name: str = "vyro-social"
+    app_version: str = "0.1.0"
+    api_prefix: str = "/api/v1"
+
+    api_base_url: str = "http://localhost:8000"
+    web_base_url: str = "http://localhost:3000"
+    allowed_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
+    # Security & JWT
+    jwt_algorithm: str = "HS256"
+    jwt_secret_key: str = "dev-only-change-me-32-bytes-minimum-secret-key"
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 30
+
+    # Database
+    database_url: str = "postgresql+asyncpg://vyro:vyro_dev_password@localhost:5432/vyro_db"
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+
+    # Redis
+    redis_url: str = "redis://localhost:6379/0"
+
+    # S3-Compatible Object Storage (MinIO / Cloudflare R2)
+    s3_endpoint_url: str = "http://localhost:9000"
+    s3_access_key: str = "vyro_minio_admin"
+    s3_secret_key: str = "vyro_minio_secret_123"
+    s3_region: str = "auto"
+    s3_quarantine_bucket: str = "vyro-quarantine"
+    s3_public_bucket: str = "vyro-public"
+    cdn_public_base_url: str = "http://localhost:9000/vyro-public"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
