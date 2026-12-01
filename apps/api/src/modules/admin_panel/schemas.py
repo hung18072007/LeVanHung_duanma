@@ -75,3 +75,19 @@ class AuditLogItemOut(BaseModel):
     reason: str | None
     ip_address: str | None
     created_at: datetime
+
+
+class AdminAIOverviewOut(BaseModel):
+    ai_enabled: bool
+    daily_request_limit: int
+    total_requests_24h: int
+    total_tokens_24h: int
+    estimated_cost_usd_24h: float
+    pending_actions_count: int
+    by_agent: dict[str, int]
+
+
+class AdminUpdateAIConfigRequest(BaseModel):
+    enabled: bool | None = None
+    daily_request_limit: int | None = Field(default=None, ge=1, le=5000)
+    reason: str = Field(min_length=3, max_length=500)

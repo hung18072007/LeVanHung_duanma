@@ -202,3 +202,11 @@ class UsersFacade:
             .all()
         )
         return {r.user_id: r.show_online_status for r in rows}
+
+    async def get_ai_memory_allowed(self, user_id: uuid.UUID) -> bool:
+        privacy = (
+            await self._session.execute(
+                select(UserPrivacySetting).where(UserPrivacySetting.user_id == user_id)
+            )
+        ).scalar_one_or_none()
+        return True if privacy is None else bool(privacy.allow_ai_memory)

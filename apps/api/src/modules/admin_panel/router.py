@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core_shared.config import get_settings
 from core_shared.database import generate_uuid7, get_db_session
 from core_shared.exceptions import ForbiddenError, NotFoundError
 from core_shared.models import AuditLog, SystemConfig
@@ -12,9 +13,11 @@ from core_shared.schemas import ApiResponse
 from core_shared.storage import StorageAdapter
 from modules.admin_panel.models import ContentReport
 from modules.admin_panel.schemas import (
+    AdminAIOverviewOut,
     AdminDeleteReasonRequest,
     AdminOverviewOut,
     AdminReportItemOut,
+    AdminUpdateAIConfigRequest,
     AdminUserItemOut,
     AuditLogItemOut,
     ResolveReportRequest,
@@ -22,6 +25,7 @@ from modules.admin_panel.schemas import (
     UpdateSystemConfigRequest,
     UpdateUserStatusRequest,
 )
+from modules.ai_studio.models import AIPendingAction, AIUsageLog
 from modules.media_pipeline.models import MediaAsset
 from modules.social_feed.models import Comment, Post
 from modules.users_auth.dependencies import AuthenticatedUser, require_roles
@@ -473,3 +477,139 @@ async def admin_list_audit_logs(
             for a in rows
         ]
     )
+
+
+async def _build_ai_overview(session: AsyncSession) -> AdminAIOverviewOut:
+    settings = get_settings()
+    enabled_row = (
+        await session.execute(select(SystemConfig).where(SystemConfig.config_key == "ai.enabled"))
+    ).scalar_one_or_none()
+    ai_enabled = (
+        True if enabled_row is None else bool(enabled_row.config_value_json.get("enabled", True))
+    )
+
+    limit_row = (
+        await session.execute(
+            select(SystemConfig).where(SystemConfig.config_key == "ai.daily_request_limit")
+        )
+    ).scalar_one_or_none()
+    daily_limit = (
+        int(limit_row.config_value_json["limit"])
+        if limit_row is not None and isinstance(limit_row.config_value_json.get("limit"), int)
+        else settings.ai_daily_request_limit
+    )
+
+    since = datetime.now(UTC) - timedelta(hours=24)
+    usage_rows = (
+        (await session.execute(select(AIUsageLog).where(AIUsageLog.created_at >= since)))
+        .scalars()
+        .all()
+    )
+    by_agent: dict[str, int] = {}
+    total_tokens = 0
+    total_cost = 0.0
+    for row in usage_rows:
+        by_agent[row.agent_name] = by_agent.get(row.agent_name, 0) + 1
+        total_tokens += row.tokens_in + row.tokens_out
+        total_cost += float(row.estimated_cost_usd)
+
+    pending_count = int(
+        (
+            await session.execute(
+                select(func.count(AIPendingAction.id)).where(
+                    AIPendingAction.status == "AWAITING_CONFIRMATION"
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    return AdminAIOverviewOut(
+        ai_enabled=ai_enabled,
+        daily_request_limit=daily_limit,
+        total_requests_24h=len(usage_rows),
+        total_tokens_24h=total_tokens,
+        estimated_cost_usd_24h=round(total_cost, 4),
+        pending_actions_count=pending_count,
+        by_agent=by_agent,
+    )
+
+
+@router.get("/ai/overview", response_model=ApiResponse[AdminAIOverviewOut])
+async def admin_ai_overview(
+    _: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[AdminAIOverviewOut]:
+    return ApiResponse.ok(await _build_ai_overview(session))
+
+
+@router.patch("/ai/config", response_model=ApiResponse[AdminAIOverviewOut])
+async def admin_update_ai_config(
+    payload: AdminUpdateAIConfigRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[AdminAIOverviewOut]:
+    diff: dict[str, object] = {}
+
+    if payload.enabled is not None:
+        row = (
+            await session.execute(
+                select(SystemConfig).where(SystemConfig.config_key == "ai.enabled")
+            )
+        ).scalar_one_or_none()
+        before = True if row is None else bool(row.config_value_json.get("enabled", True))
+        if row is None:
+            session.add(
+                SystemConfig(
+                    config_key="ai.enabled",
+                    config_value_json={"enabled": payload.enabled},
+                    description="Bật/tắt toàn bộ AI Chatbot & Agents (Kill-switch)",
+                    updated_by=actor.id,
+                )
+            )
+        else:
+            row.config_value_json = {"enabled": payload.enabled}
+            row.updated_by = actor.id
+        diff["ai.enabled"] = {"before": before, "after": payload.enabled}
+
+    if payload.daily_request_limit is not None:
+        row_limit = (
+            await session.execute(
+                select(SystemConfig).where(SystemConfig.config_key == "ai.daily_request_limit")
+            )
+        ).scalar_one_or_none()
+        before_limit = (
+            get_settings().ai_daily_request_limit
+            if row_limit is None
+            else row_limit.config_value_json.get("limit")
+        )
+        if row_limit is None:
+            session.add(
+                SystemConfig(
+                    config_key="ai.daily_request_limit",
+                    config_value_json={"limit": payload.daily_request_limit},
+                    description="Giới hạn số yêu cầu AI mỗi ngày cho từng tài khoản",
+                    updated_by=actor.id,
+                )
+            )
+        else:
+            row_limit.config_value_json = {"limit": payload.daily_request_limit}
+            row_limit.updated_by = actor.id
+        diff["ai.daily_request_limit"] = {
+            "before": before_limit,
+            "after": payload.daily_request_limit,
+        }
+
+    _write_audit(
+        session,
+        actor_id=actor.id,
+        action="AI_CONFIG_UPDATE",
+        target_type="SYSTEM_CONFIG",
+        target_id="ai",
+        diff_json=diff,
+        reason=payload.reason,
+        request=request,
+    )
+    await session.commit()
+    return ApiResponse.ok(await _build_ai_overview(session))

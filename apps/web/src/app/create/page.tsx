@@ -11,6 +11,7 @@ import {
   Pause,
   Play,
   SlidersHorizontal,
+  Sparkles,
   Upload,
 } from "lucide-react";
 import Link from "next/link";
@@ -51,6 +52,8 @@ export default function CreatePostPage() {
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
   const [publishing, setPublishing] = useState(false);
+  const [aiSuggesting, setAiSuggesting] = useState(false);
+  const [aiCaptions, setAiCaptions] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -358,7 +361,54 @@ export default function CreatePostPage() {
             } rounded-3xl border vyro-border bg-surface p-5 space-y-4`}
           >
             <div>
-              <label className="text-sm font-medium">Nội dung / Caption</label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-sm font-medium">Nội dung / Caption</label>
+                <button
+                  type="button"
+                  disabled={aiSuggesting}
+                  onClick={async () => {
+                    setAiSuggesting(true);
+                    const res = await apiFetch<{
+                      structured_output?: { captions?: Record<string, string> };
+                      reply?: string;
+                    }>("/ai/agents/caption/invoke", {
+                      method: "POST",
+                      body: JSON.stringify({
+                        goal: caption.trim() || `Bài đăng ${postType} mới trên VYRO`,
+                        propose_action: "NONE",
+                      }),
+                    });
+                    setAiSuggesting(false);
+                    if (res.success && res.data?.structured_output?.captions) {
+                      setAiCaptions(Object.values(res.data.structured_output.captions));
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border vyro-border bg-elevated px-2.5 py-1 text-xs text-brand-pulse hover:border-brand-indigo disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {aiSuggesting ? "Đang gợi ý..." : "AI Gợi ý Caption & Hashtag"}
+                </button>
+              </div>
+              {aiCaptions.length > 0 && (
+                <div className="mt-2 space-y-1.5 rounded-2xl border vyro-border bg-elevated/80 p-3">
+                  <p className="text-[11px] font-mono text-ink-secondary">
+                    Chọn 1 gợi ý từ AI Studio để chèn nhanh:
+                  </p>
+                  {aiCaptions.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => {
+                        setCaption(item);
+                        setAiCaptions([]);
+                      }}
+                      className="block w-full rounded-xl border vyro-border bg-surface px-3 py-2 text-left text-xs hover:border-brand-indigo"
+                    >
+                      {item}
+                    </button>
+                  ))}
+                </div>
+              )}
               <textarea
                 rows={5}
                 maxLength={2200}

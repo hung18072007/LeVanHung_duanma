@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ShieldAlert, Sliders, Users } from "lucide-react";
+import { Bot, Check, Power, ShieldAlert, Sliders, Users } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { AppShell } from "@/components/shell/AppShell";
@@ -40,8 +40,19 @@ interface AuditItem {
   created_at: string;
 }
 
+interface AdminAIOverview {
+  ai_enabled: boolean;
+  daily_request_limit: number;
+  total_requests_24h: number;
+  total_tokens_24h: number;
+  estimated_cost_usd_24h: number;
+  pending_actions_count: number;
+  by_agent: Record<string, number>;
+}
+
 export default function AdminDashboardPage() {
   const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [aiOverview, setAiOverview] = useState<AdminAIOverview | null>(null);
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [configs, setConfigs] = useState<ConfigItem[]>([]);
   const [audits, setAudits] = useState<AuditItem[]>([]);
@@ -49,17 +60,19 @@ export default function AdminDashboardPage() {
 
   const loadAdminData = useCallback(async () => {
     setError(null);
-    const [ov, rep, cfg, aud] = await Promise.all([
+    const [ov, rep, cfg, aud, aiOv] = await Promise.all([
       apiFetch<AdminOverview>("/admin/stats/overview"),
       apiFetch<ReportItem[]>("/admin/reports?status=OPEN"),
       apiFetch<ConfigItem[]>("/admin/configs"),
       apiFetch<AuditItem[]>("/admin/audit-logs?limit=20"),
+      apiFetch<AdminAIOverview>("/admin/ai/overview"),
     ]);
     if (!ov.success) {
       setError(ov.error?.message || "Bạn cần quyền Moderator/Admin để truy cập.");
       return;
     }
     setOverview(ov.data);
+    setAiOverview(aiOv.data ?? null);
     setReports(rep.data ?? []);
     setConfigs(cfg.data ?? []);
     setAudits(aud.data ?? []);
@@ -75,6 +88,18 @@ export default function AdminDashboardPage() {
       body: JSON.stringify({
         decision,
         resolution_note: decision === "DISMISSED" ? "Không vi phạm" : "Đã gỡ nội dung vi phạm",
+      }),
+    });
+    void loadAdminData();
+  };
+
+  const toggleAIKillSwitch = async () => {
+    if (!aiOverview) return;
+    await apiFetch<AdminAIOverview>("/admin/ai/config", {
+      method: "PATCH",
+      body: JSON.stringify({
+        enabled: !aiOverview.ai_enabled,
+        reason: !aiOverview.ai_enabled ? "Bật lại hệ thống AI" : "Tạm tắt khẩn cấp AI",
       }),
     });
     void loadAdminData();
@@ -122,6 +147,30 @@ export default function AdminDashboardPage() {
                   <p className="mt-2 font-mono text-2xl font-bold">{overview.total_media_assets}</p>
                 </div>
               </div>
+            )}
+
+            {aiOverview && (
+              <section className="rounded-3xl border vyro-border bg-surface p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h2 className="font-display text-base font-semibold flex items-center gap-2">
+                    <Bot className="h-4 w-4 text-brand-pulse" />
+                    AI Studio Usage &amp; Kill-Switch
+                  </h2>
+                  <p className="text-xs text-ink-secondary font-mono">
+                    24h: {aiOverview.total_requests_24h} req • {aiOverview.total_tokens_24h} tokens •
+                    Limit {aiOverview.daily_request_limit}/ngày • HITL chờ:{" "}
+                    {aiOverview.pending_actions_count}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant={aiOverview.ai_enabled ? "danger" : "primary"}
+                  onClick={() => void toggleAIKillSwitch()}
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  {aiOverview.ai_enabled ? "Tạm tắt AI (Kill-Switch)" : "Bật lại AI"}
+                </Button>
+              </section>
             )}
 
             <div className="grid gap-6 lg:grid-cols-2">

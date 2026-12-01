@@ -56,6 +56,13 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:3000/oauth/google/callback"
 
+    # AI / LLM Provider Abstraction
+    llm_provider: Literal["rule_local", "gemini", "openai"] = "rule_local"
+    llm_default_model: str = "gemini-2.0-flash"
+    gemini_api_key: str = ""
+    openai_api_key: str = ""
+    ai_daily_request_limit: int = 50
+
 
 @lru_cache
 def get_settings() -> Settings:
