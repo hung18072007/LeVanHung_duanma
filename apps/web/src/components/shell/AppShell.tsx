@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Bell,
   Compass,
   Home,
   MessageCircle,
@@ -13,7 +14,7 @@ import Link from "next/link";
 import { cn } from "@/lib/utils";
 
 export interface AppShellProps {
-  activeNav?: "feed" | "explore" | "create" | "messages" | "profile" | "ai";
+  activeNav?: "feed" | "explore" | "create" | "messages" | "notifications" | "profile" | "ai";
   rightPanel?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -23,6 +24,7 @@ const DESKTOP_NAV = [
   { id: "explore", label: "Khám phá", href: "/explore", icon: Compass },
   { id: "ai", label: "AI Studio", href: "/ai/studio", icon: Sparkles },
   { id: "messages", label: "Tin nhắn", href: "/messages", icon: MessageCircle },
+  { id: "notifications", label: "Thông báo", href: "/notifications", icon: Bell },
   { id: "profile", label: "Hồ sơ", href: "/profile", icon: User },
 ] as const;
 

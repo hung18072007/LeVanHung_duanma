@@ -63,20 +63,16 @@ export default function LandingPage() {
         </Link>
 
         <div className="flex items-center gap-2.5">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setSheetOpen(true)}
-          >
-            Kiến trúc
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setWaitlistOpen(true)}
-          >
-            Đăng nhập (Phase 1)
-          </Button>
+          <Link href="/feed">
+            <Button variant="ghost" size="sm">
+              Khám phá Feed
+            </Button>
+          </Link>
+          <Link href="/login">
+            <Button variant="secondary" size="sm">
+              Đăng nhập
+            </Button>
+          </Link>
         </div>
       </header>
 
@@ -108,16 +104,23 @@ export default function LandingPage() {
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
-              <Button size="lg" onClick={() => setWaitlistOpen(true)}>
-                Bắt đầu trải nghiệm
-                <ArrowRight className="h-4 w-4" />
-              </Button>
+              <Link href="/register">
+                <Button size="lg">
+                  Bắt đầu ngay
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              </Link>
+              <Link href="/feed">
+                <Button variant="secondary" size="lg">
+                  Lướt Bảng tin
+                </Button>
+              </Link>
               <Button
-                variant="secondary"
+                variant="ghost"
                 size="lg"
                 onClick={() => setSheetOpen(true)}
               >
-                Xem thông số kỹ thuật
+                Kiến trúc
               </Button>
             </div>
           </motion.div>

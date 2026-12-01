@@ -40,14 +40,21 @@ class Settings(BaseSettings):
     # Redis
     redis_url: str = "redis://localhost:6379/0"
 
-    # S3-Compatible Object Storage (MinIO / Cloudflare R2)
+    # S3-Compatible Object Storage (MinIO / Cloudflare R2) hoặc Local Storage khi dev
+    storage_backend: Literal["s3", "local"] = "local"
+    local_storage_dir: str = "./local_storage"
     s3_endpoint_url: str = "http://localhost:9000"
     s3_access_key: str = "vyro_minio_admin"
     s3_secret_key: str = "vyro_minio_secret_123"
     s3_region: str = "auto"
     s3_quarantine_bucket: str = "vyro-quarantine"
     s3_public_bucket: str = "vyro-public"
-    cdn_public_base_url: str = "http://localhost:9000/vyro-public"
+    cdn_public_base_url: str = "http://127.0.0.1:8000/api/v1/media/files"
+
+    # Google OAuth 2.0 (Optional until configured)
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = "http://localhost:3000/oauth/google/callback"
 
 
 @lru_cache

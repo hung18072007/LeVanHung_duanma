@@ -3,6 +3,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -14,7 +15,17 @@ from core_shared.logging import configure_logging
 from core_shared.redis_client import close_redis, init_redis
 from core_shared.schemas import ApiResponse
 from core_shared.security import RequestContextMiddleware, SecurityHeadersMiddleware
+from core_shared.ws_manager import ws_manager
+from modules.admin_panel.router import router as admin_router
+from modules.media_pipeline.router import router as media_router
+from modules.messaging.router import router as messaging_router
+from modules.messaging.ws_router import ws_router
+from modules.notifications.handlers import register_notification_handlers
+from modules.notifications.router import router as notifications_router
+from modules.social_feed.router import router as feed_router
+from modules.studio.router import router as studio_router
 from modules.system_configs.router import router as system_router
+from modules.users_auth.router import auth_router, users_router
 
 logger = logging.getLogger(__name__)
 
@@ -23,11 +34,14 @@ logger = logging.getLogger(__name__)
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     settings = get_settings()
     configure_logging("DEBUG" if settings.app_env == "development" else "INFO")
+    register_notification_handlers()
     try:
         await init_redis()
+        await ws_manager.start_pubsub_listener()
     except Exception:
         logger.warning("Redis không sẵn sàng khi khởi động API — health/ready sẽ báo degraded.")
     yield
+    await ws_manager.stop_pubsub_listener()
     await close_redis()
 
 
@@ -62,13 +76,17 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
+        safe_errors = jsonable_encoder(
+            exc.errors(),
+            custom_encoder={Exception: lambda e: str(e)},
+        )
         body = ApiResponse.fail(
             code="VALIDATION_ERROR",
             message="Dữ liệu đầu vào không hợp lệ.",
-            details={"errors": exc.errors()},
+            details={"errors": safe_errors},
         )
         return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content=body.model_dump(mode="json"),
         )
 
@@ -87,6 +105,15 @@ def create_app() -> FastAPI:
     # Routers
     app.include_router(health_router)
     app.include_router(system_router, prefix=settings.api_prefix)
+    app.include_router(auth_router, prefix=settings.api_prefix)
+    app.include_router(users_router, prefix=settings.api_prefix)
+    app.include_router(media_router, prefix=settings.api_prefix)
+    app.include_router(studio_router, prefix=settings.api_prefix)
+    app.include_router(feed_router, prefix=settings.api_prefix)
+    app.include_router(messaging_router, prefix=settings.api_prefix)
+    app.include_router(notifications_router, prefix=settings.api_prefix)
+    app.include_router(admin_router, prefix=settings.api_prefix)
+    app.include_router(ws_router)
 
     return app
 

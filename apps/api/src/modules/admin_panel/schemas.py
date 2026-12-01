@@ -1,0 +1,77 @@
+import uuid
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class AdminOverviewOut(BaseModel):
+    total_users: int
+    total_posts: int
+    open_reports: int
+    total_media_assets: int
+    total_media_bytes: int
+
+
+class AdminUserItemOut(BaseModel):
+    id: uuid.UUID
+    email: str
+    username: str
+    display_name: str
+    role: str
+    status: str
+    is_verified: bool
+    created_at: datetime
+
+
+class UpdateUserStatusRequest(BaseModel):
+    status: Literal["ACTIVE", "SUSPENDED", "BANNED"]
+    is_verified: bool | None = None
+    suspended_days: int | None = Field(default=None, ge=1, le=365)
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class AdminReportItemOut(BaseModel):
+    id: uuid.UUID
+    reporter_id: uuid.UUID | None
+    source: str
+    target_type: str
+    target_id: uuid.UUID
+    reason_code: str
+    description: str | None
+    status: str
+    resolution_note: str | None
+    created_at: datetime
+
+
+class ResolveReportRequest(BaseModel):
+    decision: Literal["DISMISSED", "REMOVE_TARGET", "SUSPEND_TARGET_USER", "BAN_TARGET_USER"]
+    resolution_note: str = Field(min_length=3, max_length=500)
+
+
+class AdminDeleteReasonRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class SystemConfigItemOut(BaseModel):
+    config_key: str
+    config_value_json: dict[str, Any]
+    description: str
+    updated_at: datetime
+
+
+class UpdateSystemConfigRequest(BaseModel):
+    config_value_json: dict[str, Any]
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class AuditLogItemOut(BaseModel):
+    id: uuid.UUID
+    actor_id: uuid.UUID | None
+    action: str
+    target_type: str
+    target_id: str
+    diff_json: dict[str, Any]
+    reason: str | None
+    ip_address: str | None
+    created_at: datetime

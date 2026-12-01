@@ -5,9 +5,16 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
+from core_shared import models  # noqa: F401 - register Phase 0 core models
 from core_shared.config import get_settings
 from core_shared.database import Base
-from core_shared import models  # noqa: F401 - register Phase 0 core models
+from modules.admin_panel import models as admin_models  # noqa: F401
+from modules.media_pipeline import models as media_models  # noqa: F401
+from modules.messaging import models as messaging_models  # noqa: F401
+from modules.notifications import models as notif_models  # noqa: F401
+from modules.social_feed import models as feed_models  # noqa: F401
+from modules.studio import models as studio_models  # noqa: F401
+from modules.users_auth import models as user_models  # noqa: F401
 
 config = context.config
 

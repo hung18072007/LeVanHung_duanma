@@ -1,0 +1,475 @@
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core_shared.database import generate_uuid7, get_db_session
+from core_shared.exceptions import ForbiddenError, NotFoundError
+from core_shared.models import AuditLog, SystemConfig
+from core_shared.schemas import ApiResponse
+from core_shared.storage import StorageAdapter
+from modules.admin_panel.models import ContentReport
+from modules.admin_panel.schemas import (
+    AdminDeleteReasonRequest,
+    AdminOverviewOut,
+    AdminReportItemOut,
+    AdminUserItemOut,
+    AuditLogItemOut,
+    ResolveReportRequest,
+    SystemConfigItemOut,
+    UpdateSystemConfigRequest,
+    UpdateUserStatusRequest,
+)
+from modules.media_pipeline.models import MediaAsset
+from modules.social_feed.models import Comment, Post
+from modules.users_auth.dependencies import AuthenticatedUser, require_roles
+from modules.users_auth.models import User, UserProfile
+
+router = APIRouter(prefix="/admin", tags=["Admin Panel"])
+
+
+def _write_audit(
+    session: AsyncSession,
+    *,
+    actor_id: uuid.UUID,
+    action: str,
+    target_type: str,
+    target_id: str,
+    diff_json: dict[str, object],
+    reason: str,
+    request: Request,
+) -> None:
+    session.add(
+        AuditLog(
+            id=generate_uuid7(),
+            actor_id=actor_id,
+            action=action,
+            target_type=target_type,
+            target_id=target_id,
+            diff_json=diff_json,
+            reason=reason,
+            ip_address=request.client.host if request.client else None,
+        )
+    )
+
+
+@router.get("/stats/overview", response_model=ApiResponse[AdminOverviewOut])
+async def admin_overview(
+    _: AuthenticatedUser = Depends(require_roles("MODERATOR", "ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[AdminOverviewOut]:
+    total_users = (
+        await session.execute(select(func.count(User.id)).where(User.deleted_at.is_(None)))
+    ).scalar_one()
+    total_posts = (
+        await session.execute(select(func.count(Post.id)).where(Post.deleted_at.is_(None)))
+    ).scalar_one()
+    open_reports = (
+        await session.execute(
+            select(func.count(ContentReport.id)).where(ContentReport.status == "OPEN")
+        )
+    ).scalar_one()
+    media_stats = (
+        await session.execute(
+            select(
+                func.count(MediaAsset.id),
+                func.coalesce(func.sum(MediaAsset.size_bytes), 0),
+            ).where(MediaAsset.status != "DELETED")
+        )
+    ).one()
+
+    return ApiResponse.ok(
+        AdminOverviewOut(
+            total_users=int(total_users),
+            total_posts=int(total_posts),
+            open_reports=int(open_reports),
+            total_media_assets=int(media_stats[0]),
+            total_media_bytes=int(media_stats[1]),
+        )
+    )
+
+
+@router.get("/users", response_model=ApiResponse[list[AdminUserItemOut]])
+async def admin_list_users(
+    q: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=30, ge=1, le=100),
+    _: AuthenticatedUser = Depends(require_roles("MODERATOR", "ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[list[AdminUserItemOut]]:
+    stmt = (
+        select(User, UserProfile)
+        .join(UserProfile, User.id == UserProfile.user_id)
+        .where(User.deleted_at.is_(None))
+    )
+    if q:
+        pat = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                User.username.ilike(pat), User.email.ilike(pat), UserProfile.display_name.ilike(pat)
+            )
+        )
+    if status:
+        stmt = stmt.where(User.status == status)
+    rows = (await session.execute(stmt.order_by(User.created_at.desc()).limit(limit))).all()
+    return ApiResponse.ok(
+        [
+            AdminUserItemOut(
+                id=u.id,
+                email=u.email,
+                username=u.username,
+                display_name=p.display_name,
+                role=u.role,
+                status=u.status,
+                is_verified=p.is_verified,
+                created_at=u.created_at,
+            )
+            for u, p in rows
+        ]
+    )
+
+
+@router.patch("/users/{user_id}/status", response_model=ApiResponse[AdminUserItemOut])
+async def admin_update_user_status(
+    user_id: uuid.UUID,
+    payload: UpdateUserStatusRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_roles("MODERATOR", "ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[AdminUserItemOut]:
+    if payload.status == "BANNED" and actor.role == "MODERATOR":
+        raise ForbiddenError(
+            code="ADMIN_REQUIRED",
+            message="Chỉ ADMIN/SUPER_ADMIN mới được cấm vĩnh viễn tài khoản.",
+        )
+
+    row = (
+        await session.execute(
+            select(User, UserProfile)
+            .join(UserProfile, User.id == UserProfile.user_id)
+            .where(User.id == user_id, User.deleted_at.is_(None))
+        )
+    ).one_or_none()
+    if row is None:
+        raise NotFoundError(code="USER_NOT_FOUND", message="Không tìm thấy tài khoản.")
+
+    user, profile = row
+    before = {"status": user.status, "is_verified": profile.is_verified}
+    user.status = payload.status
+    user.suspended_until = (
+        datetime.now(UTC) + timedelta(days=payload.suspended_days or 7)
+        if payload.status == "SUSPENDED"
+        else None
+    )
+    if payload.is_verified is not None:
+        profile.is_verified = payload.is_verified
+
+    _write_audit(
+        session,
+        actor_id=actor.id,
+        action=f"USER_STATUS_{payload.status}",
+        target_type="USER",
+        target_id=str(user.id),
+        diff_json={
+            "before": before,
+            "after": {"status": user.status, "is_verified": profile.is_verified},
+        },
+        reason=payload.reason,
+        request=request,
+    )
+    await session.commit()
+    return ApiResponse.ok(
+        AdminUserItemOut(
+            id=user.id,
+            email=user.email,
+            username=user.username,
+            display_name=profile.display_name,
+            role=user.role,
+            status=user.status,
+            is_verified=profile.is_verified,
+            created_at=user.created_at,
+        )
+    )
+
+
+@router.get("/reports", response_model=ApiResponse[list[AdminReportItemOut]])
+async def admin_list_reports(
+    status: str = Query(default="OPEN"),
+    limit: int = Query(default=50, ge=1, le=100),
+    _: AuthenticatedUser = Depends(require_roles("MODERATOR", "ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[list[AdminReportItemOut]]:
+    rows = (
+        (
+            await session.execute(
+                select(ContentReport)
+                .where(ContentReport.status == status)
+                .order_by(ContentReport.created_at.asc())
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return ApiResponse.ok(
+        [
+            AdminReportItemOut(
+                id=r.id,
+                reporter_id=r.reporter_id,
+                source=r.source,
+                target_type=r.target_type,
+                target_id=r.target_id,
+                reason_code=r.reason_code,
+                description=r.description,
+                status=r.status,
+                resolution_note=r.resolution_note,
+                created_at=r.created_at,
+            )
+            for r in rows
+        ]
+    )
+
+
+@router.post("/reports/{report_id}/resolve", response_model=ApiResponse[AdminReportItemOut])
+async def admin_resolve_report(
+    report_id: uuid.UUID,
+    payload: ResolveReportRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_roles("MODERATOR", "ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[AdminReportItemOut]:
+    report = (
+        await session.execute(select(ContentReport).where(ContentReport.id == report_id))
+    ).scalar_one_or_none()
+    if report is None:
+        raise NotFoundError(code="REPORT_NOT_FOUND", message="Không tìm thấy báo cáo.")
+
+    now = datetime.now(UTC)
+    if payload.decision == "DISMISSED":
+        report.status = "DISMISSED"
+    else:
+        report.status = "RESOLVED_ACTIONED"
+        if payload.decision == "REMOVE_TARGET":
+            if report.target_type == "POST":
+                post = (
+                    await session.execute(select(Post).where(Post.id == report.target_id))
+                ).scalar_one_or_none()
+                if post is not None:
+                    post.moderation_status = "REMOVED"
+                    post.deleted_at = now
+            elif report.target_type == "COMMENT":
+                comment = (
+                    await session.execute(select(Comment).where(Comment.id == report.target_id))
+                ).scalar_one_or_none()
+                if comment is not None:
+                    comment.deleted_at = now
+        elif payload.decision in ("SUSPEND_TARGET_USER", "BAN_TARGET_USER"):
+            target_user_id: uuid.UUID | None = None
+            if report.target_type == "USER":
+                target_user_id = report.target_id
+            elif report.target_type == "POST":
+                post = (
+                    await session.execute(select(Post).where(Post.id == report.target_id))
+                ).scalar_one_or_none()
+                if post is not None:
+                    target_user_id = post.author_id
+                    post.moderation_status = "REMOVED"
+                    post.deleted_at = now
+            if target_user_id is not None:
+                user = (
+                    await session.execute(select(User).where(User.id == target_user_id))
+                ).scalar_one_or_none()
+                if user is not None:
+                    user.status = "BANNED" if payload.decision == "BAN_TARGET_USER" else "SUSPENDED"
+
+    report.assigned_moderator_id = actor.id
+    report.resolution_note = payload.resolution_note
+    report.resolved_at = now
+
+    _write_audit(
+        session,
+        actor_id=actor.id,
+        action=f"REPORT_RESOLVE_{payload.decision}",
+        target_type="REPORT",
+        target_id=str(report.id),
+        diff_json={"target_type": report.target_type, "target_id": str(report.target_id)},
+        reason=payload.resolution_note,
+        request=request,
+    )
+    await session.commit()
+    return ApiResponse.ok(
+        AdminReportItemOut(
+            id=report.id,
+            reporter_id=report.reporter_id,
+            source=report.source,
+            target_type=report.target_type,
+            target_id=report.target_id,
+            reason_code=report.reason_code,
+            description=report.description,
+            status=report.status,
+            resolution_note=report.resolution_note,
+            created_at=report.created_at,
+        )
+    )
+
+
+@router.delete("/posts/{post_id}", response_model=ApiResponse[dict[str, bool]])
+async def admin_remove_post(
+    post_id: uuid.UUID,
+    payload: AdminDeleteReasonRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_roles("MODERATOR", "ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[dict[str, bool]]:
+    post = (
+        await session.execute(select(Post).where(Post.id == post_id, Post.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    if post is None:
+        raise NotFoundError(code="POST_NOT_FOUND", message="Không tìm thấy bài đăng.")
+    post.moderation_status = "REMOVED"
+    post.deleted_at = datetime.now(UTC)
+    _write_audit(
+        session,
+        actor_id=actor.id,
+        action="POST_REMOVE",
+        target_type="POST",
+        target_id=str(post.id),
+        diff_json={"author_id": str(post.author_id)},
+        reason=payload.reason,
+        request=request,
+    )
+    await session.commit()
+    return ApiResponse.ok({"removed": True})
+
+
+@router.post("/storage/cleanup", response_model=ApiResponse[dict[str, int]])
+async def admin_cleanup_expired_uploads(
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[dict[str, int]]:
+    now = datetime.now(UTC)
+    expired = (
+        (
+            await session.execute(
+                select(MediaAsset).where(
+                    MediaAsset.status.in_(("INITIATED", "UPLOADING", "FAILED")),
+                    MediaAsset.expires_at.is_not(None),
+                    MediaAsset.expires_at < now,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    storage = StorageAdapter()
+    cleaned = 0
+    for item in expired:
+        if item.quarantine_key:
+            storage.delete_object(storage.quarantine_bucket, item.quarantine_key)
+        item.status = "DELETED"
+        cleaned += 1
+    _write_audit(
+        session,
+        actor_id=actor.id,
+        action="STORAGE_CLEANUP",
+        target_type="MEDIA",
+        target_id="expired_quarantine",
+        diff_json={"cleaned_count": cleaned},
+        reason="Dọn tệp upload quá hạn trong vùng cách ly",
+        request=request,
+    )
+    await session.commit()
+    return ApiResponse.ok({"cleaned": cleaned})
+
+
+@router.get("/configs", response_model=ApiResponse[list[SystemConfigItemOut]])
+async def admin_list_configs(
+    _: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[list[SystemConfigItemOut]]:
+    rows = (
+        (await session.execute(select(SystemConfig).order_by(SystemConfig.config_key.asc())))
+        .scalars()
+        .all()
+    )
+    return ApiResponse.ok(
+        [
+            SystemConfigItemOut(
+                config_key=c.config_key,
+                config_value_json=c.config_value_json,
+                description=c.description,
+                updated_at=c.updated_at,
+            )
+            for c in rows
+        ]
+    )
+
+
+@router.put("/configs/{config_key}", response_model=ApiResponse[SystemConfigItemOut])
+async def admin_update_config(
+    config_key: str,
+    payload: UpdateSystemConfigRequest,
+    request: Request,
+    actor: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[SystemConfigItemOut]:
+    row = (
+        await session.execute(select(SystemConfig).where(SystemConfig.config_key == config_key))
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFoundError(code="CONFIG_NOT_FOUND", message="Không tìm thấy khóa cấu hình.")
+
+    before = row.config_value_json
+    row.config_value_json = payload.config_value_json
+    row.updated_by = actor.id
+    _write_audit(
+        session,
+        actor_id=actor.id,
+        action="CONFIG_UPDATE",
+        target_type="SYSTEM_CONFIG",
+        target_id=config_key,
+        diff_json={"before": before, "after": payload.config_value_json},
+        reason=payload.reason,
+        request=request,
+    )
+    await session.commit()
+    return ApiResponse.ok(
+        SystemConfigItemOut(
+            config_key=row.config_key,
+            config_value_json=row.config_value_json,
+            description=row.description,
+            updated_at=row.updated_at,
+        )
+    )
+
+
+@router.get("/audit-logs", response_model=ApiResponse[list[AuditLogItemOut]])
+async def admin_list_audit_logs(
+    limit: int = Query(default=50, ge=1, le=200),
+    _: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[list[AuditLogItemOut]]:
+    rows = (
+        (await session.execute(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit)))
+        .scalars()
+        .all()
+    )
+    return ApiResponse.ok(
+        [
+            AuditLogItemOut(
+                id=a.id,
+                actor_id=a.actor_id,
+                action=a.action,
+                target_type=a.target_type,
+                target_id=a.target_id,
+                diff_json=a.diff_json,
+                reason=a.reason,
+                ip_address=a.ip_address,
+                created_at=a.created_at,
+            )
+            for a in rows
+        ]
+    )

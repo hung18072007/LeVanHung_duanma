@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 
 import { PwaRegistrar } from "@/components/shell/PwaRegistrar";
+import { AuthProvider } from "@/lib/auth-store";
 
 import "./globals.css";
 
@@ -51,7 +52,7 @@ export default function RootLayout({
     >
       <body className="font-sans antialiased bg-canvas text-ink-primary">
         <PwaRegistrar />
-        {children}
+        <AuthProvider>{children}</AuthProvider>
       </body>
     </html>
   );

@@ -1,0 +1,204 @@
+import uuid
+from dataclasses import dataclass
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from modules.users_auth.models import (
+    User,
+    UserBlock,
+    UserFollow,
+    UserPrivacySetting,
+    UserProfile,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorSummary:
+    id: uuid.UUID
+    username: str
+    display_name: str
+    avatar_url: str | None
+    is_verified: bool
+
+
+class UsersFacade:
+    """Public internal interface của module users_auth cho các module khác gọi."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def get_blocked_user_ids(self, viewer_id: uuid.UUID | None) -> set[uuid.UUID]:
+        if viewer_id is None:
+            return set()
+        stmt = select(UserBlock).where(
+            or_(UserBlock.blocker_id == viewer_id, UserBlock.blocked_id == viewer_id)
+        )
+        rows = (await self._session.execute(stmt)).scalars().all()
+        blocked: set[uuid.UUID] = set()
+        for row in rows:
+            blocked.add(row.blocked_id if row.blocker_id == viewer_id else row.blocker_id)
+        return blocked
+
+    async def is_blocked_pair(self, user_a: uuid.UUID | None, user_b: uuid.UUID) -> bool:
+        if user_a is None or user_a == user_b:
+            return False
+        stmt = select(UserBlock).where(
+            or_(
+                (UserBlock.blocker_id == user_a) & (UserBlock.blocked_id == user_b),
+                (UserBlock.blocker_id == user_b) & (UserBlock.blocked_id == user_a),
+            )
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none() is not None
+
+    async def get_following_ids(self, viewer_id: uuid.UUID) -> set[uuid.UUID]:
+        stmt = select(UserFollow.following_id).where(
+            UserFollow.follower_id == viewer_id,
+            UserFollow.status == "ACCEPTED",
+        )
+        return set((await self._session.execute(stmt)).scalars().all())
+
+    async def is_following(self, follower_id: uuid.UUID, following_id: uuid.UUID) -> bool:
+        stmt = select(UserFollow.status).where(
+            UserFollow.follower_id == follower_id,
+            UserFollow.following_id == following_id,
+            UserFollow.status == "ACCEPTED",
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none() is not None
+
+    async def get_author_summaries(
+        self, user_ids: list[uuid.UUID]
+    ) -> dict[uuid.UUID, AuthorSummary]:
+        if not user_ids:
+            return {}
+        unique_ids = list(set(user_ids))
+        stmt = (
+            select(User, UserProfile)
+            .join(UserProfile, User.id == UserProfile.user_id)
+            .where(User.id.in_(unique_ids), User.deleted_at.is_(None))
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return {
+            user.id: AuthorSummary(
+                id=user.id,
+                username=user.username,
+                display_name=profile.display_name,
+                avatar_url=profile.avatar_url,
+                is_verified=profile.is_verified,
+            )
+            for user, profile in rows
+        }
+
+    async def can_view_author_posts(
+        self, viewer_id: uuid.UUID | None, author_id: uuid.UUID
+    ) -> bool:
+        if viewer_id == author_id:
+            return True
+        if await self.is_blocked_pair(viewer_id, author_id):
+            return False
+        user = (
+            await self._session.execute(
+                select(User).where(User.id == author_id, User.deleted_at.is_(None))
+            )
+        ).scalar_one_or_none()
+        if user is None or user.status != "ACTIVE":
+            return False
+
+        privacy = (
+            await self._session.execute(
+                select(UserPrivacySetting).where(UserPrivacySetting.user_id == author_id)
+            )
+        ).scalar_one_or_none()
+        if privacy is not None and privacy.is_private_account:
+            if viewer_id is None:
+                return False
+            return await self.is_following(viewer_id, author_id)
+        return True
+
+    async def can_comment_on_author(self, viewer_id: uuid.UUID, author_id: uuid.UUID) -> bool:
+        if viewer_id == author_id:
+            return True
+        if await self.is_blocked_pair(viewer_id, author_id):
+            return False
+        privacy = (
+            await self._session.execute(
+                select(UserPrivacySetting).where(UserPrivacySetting.user_id == author_id)
+            )
+        ).scalar_one_or_none()
+        if privacy is None or privacy.who_can_comment == "EVERYONE":
+            return True
+        if privacy.who_can_comment == "NO_ONE":
+            return False
+        return await self.is_following(viewer_id, author_id)
+
+    async def get_privacy_flags(self, user_id: uuid.UUID) -> tuple[bool, bool]:
+        """Trả về (is_private_account, show_liked_posts)."""
+        privacy = (
+            await self._session.execute(
+                select(UserPrivacySetting).where(UserPrivacySetting.user_id == user_id)
+            )
+        ).scalar_one_or_none()
+        if privacy is None:
+            return False, True
+        return privacy.is_private_account, privacy.show_liked_posts
+
+    async def adjust_posts_count(self, user_id: uuid.UUID, delta: int) -> None:
+        profile = (
+            await self._session.execute(select(UserProfile).where(UserProfile.user_id == user_id))
+        ).scalar_one_or_none()
+        if profile is not None:
+            profile.posts_count = max(0, profile.posts_count + delta)
+
+    async def adjust_likes_received(self, user_id: uuid.UUID, delta: int) -> None:
+        profile = (
+            await self._session.execute(select(UserProfile).where(UserProfile.user_id == user_id))
+        ).scalar_one_or_none()
+        if profile is not None:
+            profile.likes_received_count = max(0, profile.likes_received_count + delta)
+
+    async def can_message_user(self, sender_id: uuid.UUID, recipient_id: uuid.UUID) -> bool:
+        if sender_id == recipient_id:
+            return True
+        if await self.is_blocked_pair(sender_id, recipient_id):
+            return False
+        recipient = (
+            await self._session.execute(
+                select(User).where(
+                    User.id == recipient_id, User.deleted_at.is_(None), User.status == "ACTIVE"
+                )
+            )
+        ).scalar_one_or_none()
+        if recipient is None:
+            return False
+        privacy = (
+            await self._session.execute(
+                select(UserPrivacySetting).where(UserPrivacySetting.user_id == recipient_id)
+            )
+        ).scalar_one_or_none()
+        if privacy is None or privacy.who_can_message == "EVERYONE":
+            return True
+        if privacy.who_can_message == "NO_ONE":
+            return False
+        if privacy.who_can_message == "FOLLOWERS":
+            return await self.is_following(sender_id, recipient_id)
+        if privacy.who_can_message == "MUTUAL":
+            return await self.is_following(sender_id, recipient_id) and await self.is_following(
+                recipient_id, sender_id
+            )
+        return False
+
+    async def get_show_online_map(self, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, bool]:
+        if not user_ids:
+            return {}
+        rows = (
+            (
+                await self._session.execute(
+                    select(UserPrivacySetting).where(
+                        UserPrivacySetting.user_id.in_(list(set(user_ids)))
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return {r.user_id: r.show_online_status for r in rows}

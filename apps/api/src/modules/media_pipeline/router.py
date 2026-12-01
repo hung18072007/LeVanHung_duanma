@@ -1,0 +1,152 @@
+import mimetypes
+import uuid
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
+from fastapi.responses import FileResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core_shared.database import get_db_session
+from core_shared.exceptions import NotFoundError
+from core_shared.rate_limit import rate_limiter
+from core_shared.schemas import ApiResponse
+from core_shared.storage import StorageAdapter
+from modules.media_pipeline.schemas import (
+    MediaStatusOut,
+    UploadCompleteOut,
+    UploadCompleteRequest,
+    UploadInitOut,
+    UploadInitRequest,
+    UploadPartCheckpointRequest,
+    UploadResumeOut,
+)
+from modules.media_pipeline.service import MediaPipelineService
+from modules.system_configs.service import PublicMediaLimits, SystemConfigService
+from modules.users_auth.dependencies import AuthenticatedUser, get_current_user
+
+router = APIRouter(prefix="/media", tags=["Media Pipeline"])
+
+
+@router.get("/config", response_model=ApiResponse[PublicMediaLimits])
+async def get_media_config(
+    _: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[PublicMediaLimits]:
+    return ApiResponse.ok(await SystemConfigService(session).get_public_media_limits())
+
+
+@router.post("/uploads/init", status_code=201, response_model=ApiResponse[UploadInitOut])
+async def init_upload(
+    payload: UploadInitRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[UploadInitOut]:
+    await rate_limiter.check(f"rl:upload:init:{current_user.id}", limit=30, window_seconds=600)
+    res = await MediaPipelineService(session).init_upload(current_user.id, payload)
+    return ApiResponse.ok(res)
+
+
+@router.put(
+    "/uploads/{media_id}/chunks/{part_number}", response_model=ApiResponse[dict[str, object]]
+)
+async def upload_local_chunk(
+    media_id: uuid.UUID,
+    part_number: int,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[dict[str, object]]:
+    body = await request.body()
+    cp = await MediaPipelineService(session).upload_local_chunk(
+        owner_id=current_user.id,
+        media_id=media_id,
+        part_number=part_number,
+        chunk_bytes=body,
+    )
+    return ApiResponse.ok(
+        {"part_number": cp.part_number, "etag": cp.etag, "size_bytes": cp.size_bytes}
+    )
+
+
+@router.patch("/uploads/{media_id}/parts", response_model=ApiResponse[dict[str, bool]])
+async def checkpoint_part(
+    media_id: uuid.UUID,
+    payload: UploadPartCheckpointRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[dict[str, bool]]:
+    await MediaPipelineService(session).record_part_checkpoint(current_user.id, media_id, payload)
+    return ApiResponse.ok({"recorded": True})
+
+
+@router.get("/uploads/{media_id}/resume", response_model=ApiResponse[UploadResumeOut])
+async def resume_upload(
+    media_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[UploadResumeOut]:
+    res = await MediaPipelineService(session).get_resume_info(current_user.id, media_id)
+    return ApiResponse.ok(res)
+
+
+@router.post(
+    "/uploads/{media_id}/complete", status_code=202, response_model=ApiResponse[UploadCompleteOut]
+)
+async def complete_upload(
+    media_id: uuid.UUID,
+    payload: UploadCompleteRequest,
+    background_tasks: BackgroundTasks,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[UploadCompleteOut]:
+    res = await MediaPipelineService(session).complete_upload(
+        owner_id=current_user.id,
+        media_id=media_id,
+        payload=payload,
+        background_tasks=background_tasks,
+    )
+    return ApiResponse.ok(res)
+
+
+@router.get("/{media_id}/status", response_model=ApiResponse[MediaStatusOut])
+async def get_media_status(
+    media_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[MediaStatusOut]:
+    res = await MediaPipelineService(session).get_status(current_user.id, media_id)
+    return ApiResponse.ok(res)
+
+
+@router.delete("/{media_id}", response_model=ApiResponse[dict[str, bool]])
+async def delete_media(
+    media_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[dict[str, bool]]:
+    await MediaPipelineService(session).delete_media(current_user.id, media_id)
+    return ApiResponse.ok({"deleted": True})
+
+
+@router.get("/files/{object_key:path}", include_in_schema=False)
+async def serve_local_public_file(object_key: str, response: Response) -> FileResponse:
+    """Phục vụ tệp Public Bucket khi chạy local storage dev (không dùng cho Production S3/CDN)."""
+    storage = StorageAdapter()
+    file_path = storage.local_path(storage.public_bucket, object_key)
+    if not file_path.exists() or not file_path.is_file():
+        raise NotFoundError(code="FILE_NOT_FOUND", message="Không tìm thấy tệp.")
+
+    mime, _ = mimetypes.guess_type(str(file_path))
+    if file_path.suffix == ".m3u8":
+        mime = "application/vnd.apple.mpegurl"
+    elif file_path.suffix == ".ts":
+        mime = "video/mp2t"
+
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if mime is None or not (
+        mime.startswith("image/") or mime.startswith("video/") or "mpegurl" in mime
+    ):
+        headers["Content-Disposition"] = f'attachment; filename="{file_path.name}"'
+
+    return FileResponse(
+        path=file_path, media_type=mime or "application/octet-stream", headers=headers
+    )

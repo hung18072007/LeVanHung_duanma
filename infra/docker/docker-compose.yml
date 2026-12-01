@@ -76,6 +76,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vyro}:${POSTGRES_PASSWORD:-vyro_dev_password}@postgres:5432/${POSTGRES_DB:-vyro_db}
       REDIS_URL: redis://redis:6379/0
+      STORAGE_BACKEND: s3
       S3_ENDPOINT_URL: http://minio:9000
     command: >
       sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"
@@ -107,6 +108,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vyro}:${POSTGRES_PASSWORD:-vyro_dev_password}@postgres:5432/${POSTGRES_DB:-vyro_db}
       REDIS_URL: redis://redis:6379/0
+      STORAGE_BACKEND: s3
       S3_ENDPOINT_URL: http://minio:9000
     command: ["arq", "workers.arq_worker.MediaWorkerSettings"]
     depends_on:

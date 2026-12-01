@@ -51,11 +51,21 @@ def create_engine_and_sessionmaker(
 
 
 _engine, _session_factory = create_engine_and_sessionmaker()
+_override_session_factory: async_sessionmaker[AsyncSession] | None = None
+
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    return _override_session_factory or _session_factory
+
+
+def set_session_factory_override(factory: async_sessionmaker[AsyncSession] | None) -> None:
+    global _override_session_factory
+    _override_session_factory = factory
 
 
 async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
     """Dependency cung cấp AsyncSession cho từng HTTP request."""
-    async with _session_factory() as session:
+    async with get_session_factory()() as session:
         try:
             yield session
         except Exception:

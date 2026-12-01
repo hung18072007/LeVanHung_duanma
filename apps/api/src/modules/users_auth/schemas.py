@@ -1,0 +1,211 @@
+import re
+import uuid
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+USERNAME_RE = re.compile(r"^[a-z0-9_.]{3,30}$")
+RESERVED_USERNAMES = frozenset({"admin", "vyro", "support", "system", "moderator", "root", "api"})
+
+
+def validate_password_strength(password: str) -> str:
+    if len(password) < 8 or len(password) > 128:
+        raise ValueError("Mật khẩu phải từ 8 đến 128 ký tự.")
+    if not any(c.islower() for c in password):
+        raise ValueError("Mật khẩu phải chứa ít nhất 1 chữ thường.")
+    if not any(c.isupper() for c in password):
+        raise ValueError("Mật khẩu phải chứa ít nhất 1 chữ hoa.")
+    if not any(c.isdigit() for c in password):
+        raise ValueError("Mật khẩu phải chứa ít nhất 1 chữ số.")
+    return password
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+    username: str = Field(min_length=3, max_length=30)
+    display_name: str = Field(min_length=1, max_length=60)
+    password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
+            raise ValueError("Địa chỉ email không hợp lệ.")
+        return cleaned
+
+    @field_validator("username")
+    @classmethod
+    def check_username(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if not USERNAME_RE.match(cleaned):
+            raise ValueError("Username chỉ gồm chữ thường, số, '_' hoặc '.' (3-30 ký tự).")
+        if cleaned in RESERVED_USERNAMES:
+            raise ValueError("Username này thuộc hệ thống, vui lòng chọn tên khác.")
+        return cleaned
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v: str) -> str:
+        return validate_password_strength(v)
+
+
+class RegisterResponse(BaseModel):
+    user_id: uuid.UUID
+    email: str
+    username: str
+    status: str
+    verification_sent: bool
+
+
+class VerifyEmailRequest(BaseModel):
+    email: str
+    token: str = Field(min_length=4, max_length=64)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class ResendVerificationRequest(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class LoginRequest(BaseModel):
+    identifier: str = Field(min_length=2, max_length=255)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str | None = None
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=4, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password(cls, v: str) -> str:
+        return validate_password_strength(v)
+
+
+class GoogleOAuthUrlOut(BaseModel):
+    auth_url: str
+    state: str
+
+
+class GoogleOAuthCallbackRequest(BaseModel):
+    code: str
+    state: str
+    code_verifier: str
+
+
+class UserSummaryOut(BaseModel):
+    id: uuid.UUID
+    username: str
+    display_name: str
+    avatar_url: str | None = None
+    is_verified: bool = False
+    role: str = "USER"
+
+
+class AuthTokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    refresh_token: str | None = None
+    user: UserSummaryOut
+
+
+class UserProfileOut(BaseModel):
+    id: uuid.UUID
+    username: str
+    display_name: str
+    bio: str
+    website_url: str | None
+    avatar_url: str | None
+    cover_url: str | None
+    is_verified: bool
+    is_private_account: bool
+    followers_count: int
+    following_count: int
+    posts_count: int
+    likes_received_count: int
+    following_status: Literal["NONE", "PENDING", "ACCEPTED"] = "NONE"
+    is_followed_by: bool = False
+    is_blocked: bool = False
+    is_own_profile: bool = False
+
+
+class UpdateProfileRequest(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=60)
+    bio: str | None = Field(default=None, max_length=160)
+    website_url: str | None = Field(default=None, max_length=255)
+    avatar_media_id: uuid.UUID | None = None
+    cover_media_id: uuid.UUID | None = None
+
+    @field_validator("website_url")
+    @classmethod
+    def check_url(cls, v: str | None) -> str | None:
+        if v is None or v == "":
+            return None
+        if not (v.startswith("http://") or v.startswith("https://")):
+            raise ValueError("Liên kết phải bắt đầu bằng http:// hoặc https://")
+        return v
+
+
+class PrivacySettingsOut(BaseModel):
+    is_private_account: bool
+    who_can_comment: Literal["EVERYONE", "FOLLOWERS", "NO_ONE"]
+    who_can_message: Literal["EVERYONE", "FOLLOWERS", "MUTUAL", "NO_ONE"]
+    show_liked_posts: bool
+    show_online_status: bool
+    allow_ai_memory: bool
+    allow_personalized_feed: bool
+
+
+class UpdatePrivacySettingsRequest(BaseModel):
+    is_private_account: bool | None = None
+    who_can_comment: Literal["EVERYONE", "FOLLOWERS", "NO_ONE"] | None = None
+    who_can_message: Literal["EVERYONE", "FOLLOWERS", "MUTUAL", "NO_ONE"] | None = None
+    show_liked_posts: bool | None = None
+    show_online_status: bool | None = None
+    allow_ai_memory: bool | None = None
+    allow_personalized_feed: bool | None = None
+
+
+class FollowActionOut(BaseModel):
+    following_status: Literal["NONE", "PENDING", "ACCEPTED"]
+    followers_count: int
+
+
+class FollowRequestItemOut(BaseModel):
+    follower: UserSummaryOut
+    created_at: datetime
+
+
+class ReportUserRequest(BaseModel):
+    reason_code: Literal["SPAM", "HARASSMENT", "NSFW", "VIOLENCE", "SCAM", "IMPERSONATION"]
+    description: str | None = Field(default=None, max_length=1000)
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str | None = None
+    reason: str | None = Field(default=None, max_length=500)
