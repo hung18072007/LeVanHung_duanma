@@ -14,6 +14,7 @@ export default function LoginPage() {
   const { setAuthSession } = useAuth();
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
+  const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsVerify, setNeedsVerify] = useState(false);
@@ -29,7 +30,7 @@ export default function LoginPage() {
     try {
       const res = await apiFetch<AuthTokenOut>("/auth/login", {
         method: "POST",
-        body: JSON.stringify({ identifier, password }),
+        body: JSON.stringify({ identifier, password, remember_me: rememberMe }),
       });
       if (!res.success || !res.data) {
         if (res.error?.code === "EMAIL_NOT_VERIFIED") {
@@ -156,6 +157,21 @@ export default function LoginPage() {
             onChange={(e) => setPassword(e.target.value)}
             required
           />
+
+          <div className="flex items-center justify-between text-xs">
+            <label className="flex items-center gap-2 text-ink-secondary cursor-pointer">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                className="h-3.5 w-3.5 accent-brand-indigo rounded"
+              />
+              Ghi nhớ đăng nhập
+            </label>
+            <Link href="/forgot-password" className="text-brand-pulse hover:underline">
+              Quên mật khẩu?
+            </Link>
+          </div>
 
           {error && (
             <div

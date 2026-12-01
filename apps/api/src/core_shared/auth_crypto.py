@@ -54,16 +54,20 @@ class AccessTokenClaims:
     user_id: uuid.UUID
     role: str
     jti: str
+    token_type: str = "access"
 
 
 def create_access_token(*, user_id: uuid.UUID, role: str) -> tuple[str, int]:
-    """Phát hành JWT Access Token ngắn hạn (mặc định 15 phút)."""
+    """Phát hành JWT Access Token ngắn hạn (mặc định 15 phút) kèm iss, aud, jti."""
     settings = get_settings()
     ttl_seconds = settings.access_token_expire_minutes * 60
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
         "sub": str(user_id),
         "role": role,
+        "token_type": "access",
+        "iss": settings.jwt_issuer,
+        "aud": settings.jwt_audience,
         "jti": secrets.token_hex(12),
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=ttl_seconds)).timestamp()),
@@ -73,18 +77,25 @@ def create_access_token(*, user_id: uuid.UUID, role: str) -> tuple[str, int]:
 
 
 def decode_access_token(token: str) -> AccessTokenClaims:
-    """Giải mã và xác thực chữ ký + thời hạn Access Token."""
+    """Giải mã và xác thực chữ ký, issuer, audience, loại token và thời hạn Access Token."""
     settings = get_settings()
     try:
         payload = jwt.decode(
             token,
             settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm],
+            issuer=settings.jwt_issuer,
+            audience=settings.jwt_audience,
+            options={"require": ["sub", "exp", "iat", "jti", "role"]},
         )
+        token_type = str(payload.get("token_type", "access"))
+        if token_type != "access":
+            raise ValueError("Invalid token_type")
         return AccessTokenClaims(
             user_id=uuid.UUID(str(payload["sub"])),
             role=str(payload["role"]),
             jti=str(payload["jti"]),
+            token_type=token_type,
         )
     except (jwt.PyJWTError, KeyError, ValueError) as exc:
         raise UnauthorizedError(

@@ -23,13 +23,16 @@ from core_shared.database import generate_uuid7
 from core_shared.email_sender import OutboundEmail, email_sender
 from core_shared.event_bus import DomainEvent, event_bus
 from core_shared.exceptions import (
+    AccountLockedError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     UnauthorizedError,
     ValidationAppError,
 )
+from core_shared.models import AuditLog
 from modules.media_pipeline.facade import MediaFacade
+from modules.users_auth.dependencies import get_role_permissions
 from modules.users_auth.facade import UsersFacade
 from modules.users_auth.models import (
     AuthSession,
@@ -42,7 +45,9 @@ from modules.users_auth.models import (
     VerificationToken,
 )
 from modules.users_auth.schemas import (
+    AuthSessionOut,
     AuthTokenOut,
+    ChangePasswordRequest,
     DeleteAccountRequest,
     FollowActionOut,
     FollowRequestItemOut,
@@ -52,6 +57,7 @@ from modules.users_auth.schemas import (
     RegisterRequest,
     RegisterResponse,
     ResetPasswordRequest,
+    SecurityOverviewOut,
     UpdatePrivacySettingsRequest,
     UpdateProfileRequest,
     UserProfileOut,
@@ -64,12 +70,66 @@ def _as_utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
+def _summarize_device(user_agent: str | None) -> str | None:
+    if not user_agent:
+        return None
+    ua = user_agent.lower()
+    os_name = "Unknown OS"
+    if "windows" in ua:
+        os_name = "Windows"
+    elif "iphone" in ua or "ipad" in ua or "ios" in ua:
+        os_name = "iOS"
+    elif "android" in ua:
+        os_name = "Android"
+    elif "mac os" in ua or "macintosh" in ua:
+        os_name = "macOS"
+    elif "linux" in ua:
+        os_name = "Linux"
+
+    browser = "Client"
+    if "edg/" in ua:
+        browser = "Edge"
+    elif "chrome/" in ua and "chromium" not in ua:
+        browser = "Chrome"
+    elif "firefox/" in ua:
+        browser = "Firefox"
+    elif "safari/" in ua and "chrome/" not in ua:
+        browser = "Safari"
+    elif "python" in ua or "httpx" in ua or "curl" in ua:
+        browser = "API Client"
+    return f"{os_name} · {browser}"[:255]
+
+
 class UsersAuthService:
     """Service nghiệp vụ cho Đăng ký, Đăng nhập, OAuth, Hồ sơ, Follow, Block & Privacy."""
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
         self._facade = UsersFacade(session)
+
+    def _record_audit(
+        self,
+        *,
+        actor_id: uuid.UUID | None,
+        action: str,
+        target_type: str,
+        target_id: str,
+        diff_json: dict[str, object] | None = None,
+        reason: str | None = None,
+        ip_address: str | None = None,
+    ) -> None:
+        self._session.add(
+            AuditLog(
+                id=generate_uuid7(),
+                actor_id=actor_id,
+                action=action,
+                target_type=target_type,
+                target_id=target_id,
+                diff_json=diff_json or {},
+                reason=reason,
+                ip_address=ip_address,
+            )
+        )
 
     @staticmethod
     def _to_user_summary(user: User, profile: UserProfile) -> UserSummaryOut:
@@ -90,23 +150,28 @@ class UsersAuthService:
         device_info: str | None = None,
         ip_address: str | None = None,
         family_id: uuid.UUID | None = None,
+        remember_me: bool = True,
     ) -> AuthTokenOut:
         settings = get_settings()
         access_token, expires_in = create_access_token(user_id=user.id, role=user.role)
         raw_refresh = generate_secure_token(32)
         refresh_hash = sha256_hex(raw_refresh)
+        now = datetime.now(UTC)
+        expire_days = settings.refresh_token_expire_days if remember_me else 7
 
         session_row = AuthSession(
             id=generate_uuid7(),
             user_id=user.id,
             refresh_token_hash=refresh_hash,
             token_family_id=family_id or generate_uuid7(),
-            device_info=device_info[:255] if device_info else None,
+            device_info=_summarize_device(device_info),
+            user_agent=device_info[:512] if device_info else None,
             ip_address=ip_address,
-            expires_at=datetime.now(UTC) + timedelta(days=settings.refresh_token_expire_days),
+            last_used_at=now,
+            expires_at=now + timedelta(days=expire_days),
         )
         self._session.add(session_row)
-        user.last_login_at = datetime.now(UTC)
+        user.last_login_at = now
         await self._session.commit()
 
         return AuthTokenOut(
@@ -159,13 +224,18 @@ class UsersAuthService:
         if existing_username is not None:
             raise ConflictError(code="USERNAME_TAKEN", message="Username này đã có người sử dụng.")
 
+        now = datetime.now(UTC)
         user = User(
             id=generate_uuid7(),
             email=payload.email,
             username=payload.username,
+            full_name=(
+                payload.full_name.strip() if payload.full_name else payload.display_name.strip()
+            ),
             password_hash=hash_password(payload.password),
             role="USER",
             status="PENDING_VERIFY",
+            accepted_terms_at=now,
         )
         profile = UserProfile(user_id=user.id, display_name=payload.display_name.strip())
         privacy = UserPrivacySetting(user_id=user.id)
@@ -173,6 +243,13 @@ class UsersAuthService:
         self._session.add_all([user, profile, privacy])
         otp = generate_otp_code(6)
         await self._create_verification_token(user.id, "EMAIL_VERIFY", otp)
+        self._record_audit(
+            actor_id=user.id,
+            action="USER_REGISTERED",
+            target_type="USER",
+            target_id=str(user.id),
+            diff_json={"username": user.username},
+        )
         await self._session.commit()
 
         await email_sender.send(
@@ -260,6 +337,13 @@ class UsersAuthService:
         verif.consumed_at = now
         user.email_verified_at = now
         user.status = "ACTIVE"
+        self._record_audit(
+            actor_id=user.id,
+            action="EMAIL_VERIFIED",
+            target_type="USER",
+            target_id=str(user.id),
+            ip_address=ip_address,
+        )
         profile = (
             await self._session.execute(select(UserProfile).where(UserProfile.user_id == user.id))
         ).scalar_one()
@@ -277,6 +361,8 @@ class UsersAuthService:
         device_info: str | None = None,
         ip_address: str | None = None,
     ) -> AuthTokenOut:
+        settings = get_settings()
+        now = datetime.now(UTC)
         ident = payload.identifier.strip().lower().lstrip("@")
         user = (
             await self._session.execute(
@@ -287,11 +373,52 @@ class UsersAuthService:
             )
         ).scalar_one_or_none()
 
-        if (
-            user is None
-            or user.password_hash is None
-            or not verify_password(payload.password, user.password_hash)
-        ):
+        if user is not None and user.locked_until is not None and _as_utc(user.locked_until) > now:
+            until_iso = _as_utc(user.locked_until).isoformat()
+            raise AccountLockedError(
+                message=(
+                    "Tài khoản tạm thời bị khóa do nhập sai mật khẩu quá nhiều lần. "
+                    "Vui lòng thử lại sau."
+                ),
+                locked_until=until_iso,
+            )
+
+        if user is None or user.password_hash is None:
+            raise UnauthorizedError(
+                code="INVALID_CREDENTIALS",
+                message="Email/username hoặc mật khẩu không chính xác.",
+            )
+
+        if not verify_password(payload.password, user.password_hash):
+            user.failed_login_attempts += 1
+            if user.failed_login_attempts >= settings.auth_max_failed_attempts:
+                lock_until = now + timedelta(minutes=settings.auth_lockout_minutes)
+                user.locked_until = lock_until
+                self._record_audit(
+                    actor_id=user.id,
+                    action="ACCOUNT_LOCKED",
+                    target_type="USER",
+                    target_id=str(user.id),
+                    diff_json={"failed_attempts": user.failed_login_attempts},
+                    ip_address=ip_address,
+                )
+                await self._session.commit()
+                raise AccountLockedError(
+                    message=(
+                        f"Tài khoản đã bị tạm khóa {settings.auth_lockout_minutes} phút "
+                        "do nhập sai mật khẩu nhiều lần."
+                    ),
+                    locked_until=lock_until.isoformat(),
+                )
+            self._record_audit(
+                actor_id=user.id,
+                action="LOGIN_FAILED",
+                target_type="USER",
+                target_id=str(user.id),
+                diff_json={"failed_attempts": user.failed_login_attempts},
+                ip_address=ip_address,
+            )
+            await self._session.commit()
             raise UnauthorizedError(
                 code="INVALID_CREDENTIALS",
                 message="Email/username hoặc mật khẩu không chính xác.",
@@ -305,7 +432,7 @@ class UsersAuthService:
         if user.status == "BANNED":
             raise ForbiddenError(code="ACCOUNT_BANNED", message="Tài khoản đã bị khóa vĩnh viễn.")
         if user.status == "SUSPENDED":
-            if user.suspended_until and _as_utc(user.suspended_until) <= datetime.now(UTC):
+            if user.suspended_until and _as_utc(user.suspended_until) <= now:
                 user.status = "ACTIVE"
                 user.suspended_until = None
             else:
@@ -319,6 +446,17 @@ class UsersAuthService:
             user.deactivated_at = None
             user.deletion_requested_at = None
 
+        user.failed_login_attempts = 0
+        user.locked_until = None
+        self._record_audit(
+            actor_id=user.id,
+            action="LOGIN_SUCCESS",
+            target_type="USER",
+            target_id=str(user.id),
+            diff_json={"device": _summarize_device(device_info)},
+            ip_address=ip_address,
+        )
+
         profile = (
             await self._session.execute(select(UserProfile).where(UserProfile.user_id == user.id))
         ).scalar_one()
@@ -327,6 +465,7 @@ class UsersAuthService:
             profile=profile,
             device_info=device_info,
             ip_address=ip_address,
+            remember_me=payload.remember_me,
         )
 
     async def refresh(
@@ -366,6 +505,13 @@ class UsersAuthService:
             )
             for row in family_rows:
                 row.revoked_at = now
+            self._record_audit(
+                actor_id=session_row.user_id,
+                action="TOKEN_REUSE_DETECTED",
+                target_type="AUTH_SESSION",
+                target_id=str(session_row.token_family_id),
+                ip_address=ip_address,
+            )
             await self._session.commit()
             raise UnauthorizedError(
                 code="TOKEN_REUSE_DETECTED",
@@ -387,6 +533,7 @@ class UsersAuthService:
             raise UnauthorizedError(code="ACCOUNT_UNAVAILABLE", message="Tài khoản không khả dụng.")
 
         session_row.revoked_at = now
+        session_row.last_used_at = now
         profile = (
             await self._session.execute(select(UserProfile).where(UserProfile.user_id == user.id))
         ).scalar_one()
@@ -404,6 +551,7 @@ class UsersAuthService:
         user_id: uuid.UUID,
         raw_refresh_token: str | None,
         all_devices: bool,
+        ip_address: str | None = None,
     ) -> None:
         now = datetime.now(UTC)
         if all_devices:
@@ -420,6 +568,14 @@ class UsersAuthService:
             )
             for row in rows:
                 row.revoked_at = now
+            self._record_audit(
+                actor_id=user_id,
+                action="LOGOUT_ALL",
+                target_type="USER",
+                target_id=str(user_id),
+                diff_json={"revoked_count": len(rows)},
+                ip_address=ip_address,
+            )
             await self._session.commit()
             return
 
@@ -435,7 +591,165 @@ class UsersAuthService:
             ).scalar_one_or_none()
             if sess_row is not None and sess_row.revoked_at is None:
                 sess_row.revoked_at = now
+                self._record_audit(
+                    actor_id=user_id,
+                    action="LOGOUT",
+                    target_type="AUTH_SESSION",
+                    target_id=str(sess_row.id),
+                    ip_address=ip_address,
+                )
                 await self._session.commit()
+
+    async def change_password(
+        self,
+        user_id: uuid.UUID,
+        payload: ChangePasswordRequest,
+        *,
+        ip_address: str | None = None,
+    ) -> None:
+        user = (
+            await self._session.execute(
+                select(User).where(User.id == user_id, User.deleted_at.is_(None))
+            )
+        ).scalar_one()
+        if user.password_hash is not None and not verify_password(
+            payload.current_password, user.password_hash
+        ):
+            raise UnauthorizedError(
+                code="INVALID_CURRENT_PASSWORD",
+                message="Mật khẩu hiện tại không chính xác.",
+            )
+        if payload.current_password == payload.new_password:
+            raise ValidationAppError(
+                code="SAME_PASSWORD",
+                message="Mật khẩu mới không được trùng mật khẩu hiện tại.",
+            )
+
+        now = datetime.now(UTC)
+        user.password_hash = hash_password(payload.new_password)
+        user.failed_login_attempts = 0
+        user.locked_until = None
+
+        sessions = (
+            (
+                await self._session.execute(
+                    select(AuthSession).where(
+                        AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for sess in sessions:
+            sess.revoked_at = now
+
+        self._record_audit(
+            actor_id=user.id,
+            action="PASSWORD_CHANGED",
+            target_type="USER",
+            target_id=str(user.id),
+            diff_json={"revoked_sessions": len(sessions)},
+            ip_address=ip_address,
+        )
+        await self._session.commit()
+
+    async def list_sessions(
+        self,
+        user_id: uuid.UUID,
+        *,
+        current_refresh_token: str | None = None,
+    ) -> list[AuthSessionOut]:
+        now = datetime.now(UTC)
+        current_hash = sha256_hex(current_refresh_token) if current_refresh_token else None
+        rows = (
+            (
+                await self._session.execute(
+                    select(AuthSession)
+                    .where(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None))
+                    .order_by(AuthSession.created_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        result: list[AuthSessionOut] = []
+        for row in rows:
+            is_active = row.revoked_at is None and _as_utc(row.expires_at) > now
+            if not is_active:
+                continue
+            result.append(
+                AuthSessionOut(
+                    id=row.id,
+                    device_info=row.device_info,
+                    user_agent=row.user_agent,
+                    ip_address=row.ip_address,
+                    created_at=row.created_at,
+                    last_used_at=row.last_used_at,
+                    expires_at=row.expires_at,
+                    is_current=(
+                        current_hash is not None and row.refresh_token_hash == current_hash
+                    ),
+                    is_active=True,
+                )
+            )
+        return result
+
+    async def revoke_session(
+        self,
+        user_id: uuid.UUID,
+        session_id: uuid.UUID,
+        *,
+        ip_address: str | None = None,
+    ) -> None:
+        sess_row = (
+            await self._session.execute(
+                select(AuthSession).where(
+                    AuthSession.id == session_id,
+                    AuthSession.user_id == user_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if sess_row is None:
+            raise NotFoundError(
+                code="SESSION_NOT_FOUND",
+                message="Không tìm thấy phiên đăng nhập này.",
+            )
+        now = datetime.now(UTC)
+        if sess_row.revoked_at is None:
+            sess_row.revoked_at = now
+            self._record_audit(
+                actor_id=user_id,
+                action="SESSION_REVOKED",
+                target_type="AUTH_SESSION",
+                target_id=str(sess_row.id),
+                ip_address=ip_address,
+            )
+            await self._session.commit()
+
+    async def get_security_overview(self, user_id: uuid.UUID) -> SecurityOverviewOut:
+        now = datetime.now(UTC)
+        user = (await self._session.execute(select(User).where(User.id == user_id))).scalar_one()
+        active_sessions = await self.list_sessions(user_id)
+        oauth_rows = (
+            (
+                await self._session.execute(
+                    select(OAuthAccount.provider).where(OAuthAccount.user_id == user_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return SecurityOverviewOut(
+            email=user.email,
+            email_verified=user.email_verified_at is not None and user.status != "PENDING_VERIFY",
+            has_password=user.password_hash is not None,
+            role=user.role,
+            permissions=sorted(get_role_permissions(user.role)),
+            active_sessions_count=len([s for s in active_sessions if _as_utc(s.expires_at) > now]),
+            oauth_providers=sorted(set(oauth_rows)),
+            last_login_at=user.last_login_at,
+        )
 
     async def forgot_password(self, email: str) -> None:
         user = (
@@ -479,6 +793,8 @@ class UsersAuthService:
             await self._session.execute(select(User).where(User.id == verif.user_id))
         ).scalar_one()
         user.password_hash = hash_password(payload.new_password)
+        user.failed_login_attempts = 0
+        user.locked_until = None
         verif.consumed_at = now
 
         # Thu hồi toàn bộ phiên cũ khi đổi mật khẩu
@@ -495,6 +811,13 @@ class UsersAuthService:
         )
         for sess in sessions:
             sess.revoked_at = now
+        self._record_audit(
+            actor_id=user.id,
+            action="PASSWORD_RESET",
+            target_type="USER",
+            target_id=str(user.id),
+            diff_json={"revoked_sessions": len(sessions)},
+        )
         await self._session.commit()
 
     def build_google_oauth_url(self, code_challenge: str) -> GoogleOAuthUrlOut:
@@ -655,6 +978,14 @@ class UsersAuthService:
 
         if user.status == "BANNED":
             raise ForbiddenError(code="ACCOUNT_BANNED", message="Tài khoản đã bị khóa vĩnh viễn.")
+        self._record_audit(
+            actor_id=user.id,
+            action="OAUTH_LOGIN",
+            target_type="USER",
+            target_id=str(user.id),
+            diff_json={"provider": "google"},
+            ip_address=ip_address,
+        )
         profile = (
             await self._session.execute(select(UserProfile).where(UserProfile.user_id == user.id))
         ).scalar_one()
@@ -704,6 +1035,7 @@ class UsersAuthService:
         return UserProfileOut(
             id=user.id,
             username=user.username,
+            full_name=user.full_name,
             display_name=profile.display_name,
             bio=profile.bio,
             website_url=profile.website_url,
@@ -730,6 +1062,8 @@ class UsersAuthService:
         ).scalar_one()
         media_facade = MediaFacade(self._session)
 
+        if payload.full_name is not None:
+            user.full_name = payload.full_name.strip() or None
         if payload.display_name is not None:
             profile.display_name = payload.display_name.strip()
         if payload.bio is not None:
@@ -1019,6 +1353,12 @@ class UsersAuthService:
         now = datetime.now(UTC)
         user.status = "DEACTIVATED"
         user.deactivated_at = now
+        self._record_audit(
+            actor_id=user.id,
+            action="ACCOUNT_DEACTIVATED",
+            target_type="USER",
+            target_id=str(user.id),
+        )
         await self.logout(user_id=user_id, raw_refresh_token=None, all_devices=True)
 
     async def request_account_deletion(
@@ -1036,6 +1376,13 @@ class UsersAuthService:
         user.status = "DEACTIVATED"
         user.deactivated_at = now
         user.deletion_requested_at = now
+        self._record_audit(
+            actor_id=user.id,
+            action="ACCOUNT_DELETION_REQUESTED",
+            target_type="USER",
+            target_id=str(user.id),
+            reason=payload.reason,
+        )
         await self.logout(user_id=user_id, raw_refresh_token=None, all_devices=True)
         return now + timedelta(days=30)
 

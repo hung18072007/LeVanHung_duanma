@@ -35,7 +35,11 @@ from modules.ai_studio.models import AIPendingAction, AIUsageLog
 from modules.creator_economy.models import CreatorWallet, PayoutRequest, WalletLedgerEntry
 from modules.media_pipeline.models import MediaAsset
 from modules.social_feed.models import Comment, Post
-from modules.users_auth.dependencies import AuthenticatedUser, require_roles
+from modules.users_auth.dependencies import (
+    AuthenticatedUser,
+    require_permission,
+    require_roles,
+)
 from modules.users_auth.models import User, UserProfile
 
 router = APIRouter(prefix="/admin", tags=["Admin Panel"])
@@ -68,7 +72,7 @@ def _write_audit(
 
 @router.get("/stats/overview", response_model=ApiResponse[AdminOverviewOut])
 async def admin_overview(
-    _: AuthenticatedUser = Depends(require_roles("MODERATOR", "ADMIN", "SUPER_ADMIN")),
+    _: AuthenticatedUser = Depends(require_permission("admin:overview")),
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[AdminOverviewOut]:
     total_users = (
@@ -419,7 +423,7 @@ async def admin_update_config(
 @router.get("/audit-logs", response_model=ApiResponse[list[AuditLogItemOut]])
 async def admin_list_audit_logs(
     limit: int = Query(default=50, ge=1, le=200),
-    _: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    _: AuthenticatedUser = Depends(require_permission("admin:audit_read")),
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[list[AuditLogItemOut]]:
     rows = (

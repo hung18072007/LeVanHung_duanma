@@ -8,6 +8,10 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { apiFetch, type AuthTokenOut } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-store";
+import {
+  evaluatePasswordStrength,
+  passwordsMatch,
+} from "@/lib/auth-validation";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -15,23 +19,30 @@ export default function RegisterPage() {
   const [step, setStep] = useState<"FORM" | "OTP">("FORM");
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
+  const [fullName, setFullName] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [otp, setOtp] = useState("");
   const [devOtp, setDevOtp] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const passwordScore = [
-    password.length >= 8,
-    /[a-z]/.test(password),
-    /[A-Z]/.test(password),
-    /\d/.test(password),
-  ].filter(Boolean).length;
+  const strength = evaluatePasswordStrength(password);
+  const passwordScore = strength.score;
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!passwordsMatch(password, confirmPassword)) {
+      setError("Mật khẩu xác nhận không khớp.");
+      return;
+    }
+    if (!acceptedTerms) {
+      setError("Vui lòng đồng ý với Điều khoản dịch vụ và Chính sách bảo mật.");
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiFetch<{ dev_otp_preview?: string | null }>("/auth/register", {
@@ -39,8 +50,10 @@ export default function RegisterPage() {
         body: JSON.stringify({
           email,
           username,
+          full_name: fullName || displayName,
           display_name: displayName,
           password,
+          accepted_terms: acceptedTerms,
         }),
       });
       if (!res.success) {
@@ -112,6 +125,13 @@ export default function RegisterPage() {
                 required
               />
               <Input
+                label="Họ và tên"
+                placeholder="Nguyễn Minh Anh"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                required
+              />
+              <Input
                 label="Tên hiển thị"
                 placeholder="Minh Anh"
                 value={displayName}
@@ -137,7 +157,38 @@ export default function RegisterPage() {
                     />
                   ))}
                 </div>
+                {password.length > 0 && (
+                  <p className="mt-1 text-[11px] text-ink-secondary">
+                    Độ mạnh: <strong className="text-ink-primary">{strength.label}</strong>
+                  </p>
+                )}
               </div>
+
+              <Input
+                label="Xác nhận mật khẩu"
+                type="password"
+                placeholder="Nhập lại mật khẩu"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                error={
+                  confirmPassword.length > 0 && !passwordsMatch(password, confirmPassword)
+                    ? "Mật khẩu xác nhận chưa khớp."
+                    : undefined
+                }
+                required
+              />
+
+              <label className="flex items-start gap-2.5 text-xs text-ink-secondary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-brand-indigo rounded"
+                />
+                <span>
+                  Tôi đồng ý với Điều khoản dịch vụ, Nguyên tắc cộng đồng và Chính sách bảo mật của VYRO.
+                </span>
+              </label>
 
               {error && (
                 <div

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { LoadingState } from "@/components/feedback/States";
+import { SettingsNav } from "@/components/settings/SettingsNav";
 import { AppShell } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -106,6 +107,8 @@ export default function SettingsPage() {
             </span>
           )}
         </div>
+
+        <SettingsNav activeTab="privacy" />
 
         {privacy && (
           <div className="rounded-3xl border vyro-border bg-surface p-5 space-y-4">

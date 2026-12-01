@@ -25,7 +25,9 @@ class RegisterRequest(BaseModel):
     email: str = Field(min_length=5, max_length=255)
     username: str = Field(min_length=3, max_length=30)
     display_name: str = Field(min_length=1, max_length=60)
+    full_name: str | None = Field(default=None, max_length=100)
     password: str = Field(min_length=8, max_length=128)
+    accepted_terms: bool = True
 
     @field_validator("email")
     @classmethod
@@ -49,6 +51,13 @@ class RegisterRequest(BaseModel):
     @classmethod
     def check_password(cls, v: str) -> str:
         return validate_password_strength(v)
+
+    @field_validator("accepted_terms")
+    @classmethod
+    def check_terms(cls, v: bool) -> bool:
+        if not v:
+            raise ValueError("Bạn phải đồng ý với Điều khoản dịch vụ và Chính sách bảo mật.")
+        return v
 
 
 class RegisterResponse(BaseModel):
@@ -82,10 +91,44 @@ class ResendVerificationRequest(BaseModel):
 class LoginRequest(BaseModel):
     identifier: str = Field(min_length=2, max_length=255)
     password: str = Field(min_length=1, max_length=128)
+    remember_me: bool = True
 
 
 class RefreshRequest(BaseModel):
     refresh_token: str | None = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_new_password(cls, v: str) -> str:
+        return validate_password_strength(v)
+
+
+class AuthSessionOut(BaseModel):
+    id: uuid.UUID
+    device_info: str | None = None
+    user_agent: str | None = None
+    ip_address: str | None = None
+    created_at: datetime
+    last_used_at: datetime | None = None
+    expires_at: datetime
+    is_current: bool = False
+    is_active: bool = True
+
+
+class SecurityOverviewOut(BaseModel):
+    email: str
+    email_verified: bool
+    has_password: bool
+    role: str
+    permissions: list[str]
+    active_sessions_count: int
+    oauth_providers: list[str]
+    last_login_at: datetime | None = None
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -138,6 +181,7 @@ class AuthTokenOut(BaseModel):
 class UserProfileOut(BaseModel):
     id: uuid.UUID
     username: str
+    full_name: str | None = None
     display_name: str
     bio: str
     website_url: str | None
@@ -156,6 +200,7 @@ class UserProfileOut(BaseModel):
 
 
 class UpdateProfileRequest(BaseModel):
+    full_name: str | None = Field(default=None, max_length=100)
     display_name: str | None = Field(default=None, min_length=1, max_length=60)
     bio: str | None = Field(default=None, max_length=160)
     website_url: str | None = Field(default=None, max_length=255)

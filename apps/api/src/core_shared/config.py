@@ -29,8 +29,12 @@ class Settings(BaseSettings):
     # Security & JWT
     jwt_algorithm: str = "HS256"
     jwt_secret_key: str = "dev-only-change-me-32-bytes-minimum-secret-key"
+    jwt_issuer: str = "vyro-api"
+    jwt_audience: str = "vyro-web"
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 30
+    auth_max_failed_attempts: int = 5
+    auth_lockout_minutes: int = 15
 
     # Database
     database_url: str = "postgresql+asyncpg://vyro:vyro_dev_password@localhost:5432/vyro_db"
@@ -54,7 +58,15 @@ class Settings(BaseSettings):
     # Google OAuth 2.0 (Optional until configured)
     google_client_id: str = ""
     google_client_secret: str = ""
-    google_redirect_uri: str = "http://localhost:3000/oauth/google/callback"
+    google_redirect_uri: str = "http://localhost:3000/auth/callback"
+
+    # Transactional Email (SMTP Optional; falls back to dev console/outbox)
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "no-reply@vyro.social"
+    smtp_use_tls: bool = True
 
     # AI / LLM Provider Abstraction
     llm_provider: Literal["rule_local", "gemini", "openai"] = "rule_local"

@@ -73,15 +73,119 @@ async def get_optional_user(
         return None
 
 
+ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
+    "USER": frozenset(
+        {
+            "post:create",
+            "post:edit_own",
+            "post:delete_own",
+            "comment:create",
+            "comment:delete_own",
+            "message:send",
+            "ai:use",
+            "profile:edit_own",
+            "session:manage_own",
+        }
+    ),
+    "CREATOR": frozenset(
+        {
+            "post:create",
+            "post:edit_own",
+            "post:delete_own",
+            "comment:create",
+            "comment:delete_own",
+            "message:send",
+            "ai:use",
+            "profile:edit_own",
+            "session:manage_own",
+            "creator:monetize",
+            "creator:analytics",
+        }
+    ),
+    "MODERATOR": frozenset(
+        {
+            "post:create",
+            "post:edit_own",
+            "post:delete_own",
+            "comment:create",
+            "comment:delete_own",
+            "message:send",
+            "ai:use",
+            "profile:edit_own",
+            "session:manage_own",
+            "admin:overview",
+            "moderation:review",
+            "moderation:suspend_user",
+            "moderation:delete_content",
+        }
+    ),
+    "ADMIN": frozenset(
+        {
+            "post:create",
+            "post:edit_own",
+            "post:delete_own",
+            "comment:create",
+            "comment:delete_own",
+            "message:send",
+            "ai:use",
+            "profile:edit_own",
+            "session:manage_own",
+            "creator:monetize",
+            "creator:analytics",
+            "admin:overview",
+            "moderation:review",
+            "moderation:suspend_user",
+            "moderation:delete_content",
+            "admin:users_manage",
+            "admin:config_manage",
+            "admin:audit_read",
+            "admin:payout_manage",
+            "admin:ai_manage",
+        }
+    ),
+    "SUPER_ADMIN": frozenset({"*"}),
+}
+
+
+def normalize_role(role: str) -> str:
+    return role.strip().upper()
+
+
+def get_role_permissions(role: str) -> frozenset[str]:
+    return ROLE_PERMISSIONS.get(normalize_role(role), frozenset())
+
+
+def has_permission(role: str, permission: str) -> bool:
+    perms = get_role_permissions(role)
+    return "*" in perms or permission in perms
+
+
 def require_roles(*allowed_roles: str):
+    normalized_allowed = {normalize_role(r) for r in allowed_roles}
+
     async def _guard(
         current_user: AuthenticatedUser = Depends(get_current_user),
     ) -> AuthenticatedUser:
-        if current_user.role not in allowed_roles:
+        if normalize_role(current_user.role) not in normalized_allowed:
             raise ForbiddenError(
                 code="INSUFFICIENT_ROLE",
                 message="Bạn không có quyền truy cập khu vực quản trị.",
             )
+        return current_user
+
+    return _guard
+
+
+def require_permission(*required_permissions: str):
+    async def _guard(
+        current_user: AuthenticatedUser = Depends(get_current_user),
+    ) -> AuthenticatedUser:
+        for perm in required_permissions:
+            if not has_permission(current_user.role, perm):
+                raise ForbiddenError(
+                    code="INSUFFICIENT_PERMISSION",
+                    message=f"Thiếu quyền thực hiện thao tác: {perm}",
+                )
         return current_user
 
     return _guard

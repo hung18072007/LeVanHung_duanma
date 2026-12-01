@@ -62,3 +62,17 @@ class RateLimitedError(AppError):
             message=message,
             details={"retry_after_seconds": retry_after_seconds},
         )
+
+
+class AccountLockedError(AppError):
+    def __init__(
+        self,
+        message: str = "Tài khoản tạm thời bị khóa do nhập sai mật khẩu quá nhiều lần.",
+        locked_until: str | None = None,
+    ) -> None:
+        super().__init__(
+            status_code=423,
+            code="ACCOUNT_LOCKED",
+            message=message,
+            details={"locked_until": locked_until} if locked_until else None,
+        )

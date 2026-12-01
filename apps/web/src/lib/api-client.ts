@@ -48,6 +48,7 @@ export interface AuthTokenOut {
 export interface UserProfileOut {
   id: string;
   username: string;
+  full_name?: string | null;
   display_name: string;
   bio: string;
   website_url?: string | null;
@@ -141,6 +142,29 @@ export interface PrivacySettingsOut {
   allow_personalized_feed: boolean;
 }
 
+export interface AuthSessionOut {
+  id: string;
+  device_info?: string | null;
+  user_agent?: string | null;
+  ip_address?: string | null;
+  created_at: string;
+  last_used_at?: string | null;
+  expires_at: string;
+  is_current: boolean;
+  is_active: boolean;
+}
+
+export interface SecurityOverviewOut {
+  email: string;
+  email_verified: boolean;
+  has_password: boolean;
+  role: string;
+  permissions: string[];
+  active_sessions_count: number;
+  oauth_providers: string[];
+  last_login_at?: string | null;
+}
+
 export interface MediaStatusOut {
   media_id: string;
   media_kind: string;
@@ -219,26 +243,38 @@ export async function apiFetch<T>(
   }
 }
 
+let refreshInFlight: Promise<boolean> | null = null;
+
 async function tryRefreshToken(): Promise<boolean> {
-  const { refresh } = getStoredTokens();
-  if (!refresh) return false;
-  try {
-    const res = await fetch(`${API_BASE}/auth/refresh`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: refresh }),
-    });
-    const body = (await res.json()) as ApiResponse<AuthTokenOut>;
-    if (body.success && body.data) {
-      setStoredTokens(body.data.access_token, body.data.refresh_token);
-      return true;
+  if (refreshInFlight) return refreshInFlight;
+
+  refreshInFlight = (async () => {
+    const { refresh } = getStoredTokens();
+    if (!refresh) return false;
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refresh }),
+      });
+      const body = (await res.json()) as ApiResponse<AuthTokenOut>;
+      if (body.success && body.data) {
+        setStoredTokens(body.data.access_token, body.data.refresh_token);
+        return true;
+      }
+    } catch {
+      // fallthrough
     }
-  } catch {
-    // fallthrough
+    setStoredTokens(null, null);
+    return false;
+  })();
+
+  try {
+    return await refreshInFlight;
+  } finally {
+    refreshInFlight = null;
   }
-  setStoredTokens(null, null);
-  return false;
 }
 
 export async function fetchPublicMediaLimits(): Promise<PublicMediaLimits | null> {

@@ -17,6 +17,7 @@ interface AuthContextValue {
   setAuthSession: (tokens: AuthTokenOut) => void;
   refreshUser: () => Promise<void>;
   logout: () => Promise<void>;
+  logoutAll: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -75,8 +76,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
   }, []);
 
+  const logoutAll = useCallback(async () => {
+    try {
+      await apiFetch("/auth/logout-all", { method: "POST" });
+    } catch {
+      // ignore network error on logout-all
+    }
+    setStoredTokens(null, null);
+    setUser(null);
+  }, []);
+
   return (
-    <AuthContext.Provider value={{ user, loading, setAuthSession, refreshUser, logout }}>
+    <AuthContext.Provider value={{ user, loading, setAuthSession, refreshUser, logout, logoutAll }}>
       {children}
     </AuthContext.Provider>
   );

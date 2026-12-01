@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Cookie, Depends, Query, Request, Response
+from fastapi import APIRouter, Body, Cookie, Depends, Header, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core_shared.config import get_settings
@@ -9,9 +9,16 @@ from core_shared.rate_limit import rate_limiter
 from core_shared.schemas import ApiResponse
 from core_shared.ws_manager import ws_manager
 from modules.admin_panel.models import ContentReport
-from modules.users_auth.dependencies import AuthenticatedUser, get_current_user, get_optional_user
+from modules.users_auth.dependencies import (
+    AuthenticatedUser,
+    get_current_user,
+    get_optional_user,
+    require_permission,
+)
 from modules.users_auth.schemas import (
+    AuthSessionOut,
     AuthTokenOut,
+    ChangePasswordRequest,
     DeleteAccountRequest,
     FollowActionOut,
     FollowRequestItemOut,
@@ -26,6 +33,7 @@ from modules.users_auth.schemas import (
     ReportUserRequest,
     ResendVerificationRequest,
     ResetPasswordRequest,
+    SecurityOverviewOut,
     UpdatePrivacySettingsRequest,
     UpdateProfileRequest,
     UserProfileOut,
@@ -145,6 +153,7 @@ async def refresh_tokens(
 
 @auth_router.post("/logout", response_model=ApiResponse[dict[str, bool]])
 async def logout(
+    request: Request,
     response: Response,
     all_devices: bool = Query(default=False),
     payload: RefreshRequest | None = None,
@@ -157,9 +166,44 @@ async def logout(
         user_id=current_user.id,
         raw_refresh_token=raw_token,
         all_devices=all_devices,
+        ip_address=_client_ip(request),
     )
     response.delete_cookie(REFRESH_COOKIE_NAME, path="/")
     return ApiResponse.ok({"revoked": True})
+
+
+@auth_router.post("/logout-all", response_model=ApiResponse[dict[str, bool]])
+async def logout_all(
+    request: Request,
+    response: Response,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[dict[str, bool]]:
+    await UsersAuthService(session).logout(
+        user_id=current_user.id,
+        raw_refresh_token=None,
+        all_devices=True,
+        ip_address=_client_ip(request),
+    )
+    response.delete_cookie(REFRESH_COOKIE_NAME, path="/")
+    return ApiResponse.ok({"revoked": True})
+
+
+@auth_router.post("/change-password", response_model=ApiResponse[dict[str, bool]])
+async def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    response: Response,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[dict[str, bool]]:
+    await UsersAuthService(session).change_password(
+        current_user.id,
+        payload,
+        ip_address=_client_ip(request),
+    )
+    response.delete_cookie(REFRESH_COOKIE_NAME, path="/")
+    return ApiResponse.ok({"changed": True})
 
 
 @auth_router.post("/forgot-password", response_model=ApiResponse[dict[str, str]])
@@ -209,6 +253,34 @@ async def google_oauth_callback(
     return ApiResponse.ok(tokens)
 
 
+@auth_router.get("/google/login", response_model=ApiResponse[GoogleOAuthUrlOut])
+async def google_login_alias(
+    code_challenge: str = Query(min_length=32),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[GoogleOAuthUrlOut]:
+    return ApiResponse.ok(UsersAuthService(session).build_google_oauth_url(code_challenge))
+
+
+@auth_router.get("/google/callback", response_model=ApiResponse[AuthTokenOut])
+async def google_callback_alias(
+    code: str,
+    state: str,
+    code_verifier: str,
+    request: Request,
+    response: Response,
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[AuthTokenOut]:
+    tokens = await UsersAuthService(session).google_oauth_callback(
+        code=code,
+        state=state,
+        code_verifier=code_verifier,
+        device_info=request.headers.get("User-Agent"),
+        ip_address=_client_ip(request),
+    )
+    _set_refresh_cookie(response, tokens.refresh_token)
+    return ApiResponse.ok(tokens)
+
+
 @auth_router.post("/ws-ticket", response_model=ApiResponse[dict[str, object]])
 async def create_ws_ticket(
     current_user: AuthenticatedUser = Depends(get_current_user),
@@ -227,6 +299,16 @@ async def get_my_profile(
     return ApiResponse.ok(profile)
 
 
+@users_router.patch("/me", response_model=ApiResponse[UserProfileOut])
+async def update_me_alias(
+    payload: UpdateProfileRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[UserProfileOut]:
+    profile = await UsersAuthService(session).update_profile(current_user.id, payload)
+    return ApiResponse.ok(profile)
+
+
 @users_router.patch("/me/profile", response_model=ApiResponse[UserProfileOut])
 async def update_my_profile(
     payload: UpdateProfileRequest,
@@ -235,6 +317,44 @@ async def update_my_profile(
 ) -> ApiResponse[UserProfileOut]:
     profile = await UsersAuthService(session).update_profile(current_user.id, payload)
     return ApiResponse.ok(profile)
+
+
+@users_router.get("/me/security", response_model=ApiResponse[SecurityOverviewOut])
+async def get_my_security_overview(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[SecurityOverviewOut]:
+    return ApiResponse.ok(await UsersAuthService(session).get_security_overview(current_user.id))
+
+
+@users_router.get("/me/sessions", response_model=ApiResponse[list[AuthSessionOut]])
+async def list_my_sessions(
+    cookie_refresh: str | None = Cookie(default=None, alias=REFRESH_COOKIE_NAME),
+    header_refresh: str | None = Header(default=None, alias="X-Refresh-Token"),
+    current_user: AuthenticatedUser = Depends(require_permission("session:manage_own")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[list[AuthSessionOut]]:
+    return ApiResponse.ok(
+        await UsersAuthService(session).list_sessions(
+            current_user.id,
+            current_refresh_token=header_refresh or cookie_refresh,
+        )
+    )
+
+
+@users_router.delete("/me/sessions/{session_id}", response_model=ApiResponse[dict[str, bool]])
+async def revoke_my_session(
+    session_id: uuid.UUID,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(require_permission("session:manage_own")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[dict[str, bool]]:
+    await UsersAuthService(session).revoke_session(
+        current_user.id,
+        session_id,
+        ip_address=_client_ip(request),
+    )
+    return ApiResponse.ok({"revoked": True})
 
 
 @users_router.get("/me/privacy", response_model=ApiResponse[PrivacySettingsOut])
@@ -315,6 +435,19 @@ async def delete_my_account_request(
     scheduled = await UsersAuthService(session).request_account_deletion(current_user.id, payload)
     response.delete_cookie(REFRESH_COOKIE_NAME, path="/")
     return ApiResponse.ok({"deletion_scheduled_at": scheduled.isoformat()})
+
+
+@users_router.delete("/me/account", response_model=ApiResponse[dict[str, str]])
+async def delete_my_account_alias(
+    response: Response,
+    payload: DeleteAccountRequest | None = Body(default=None),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[dict[str, str]]:
+    req = payload or DeleteAccountRequest()
+    scheduled = await UsersAuthService(session).request_account_deletion(current_user.id, req)
+    response.delete_cookie(REFRESH_COOKIE_NAME, path="/")
+    return ApiResponse.ok({"status": "DEACTIVATED", "deletion_scheduled_at": scheduled.isoformat()})
 
 
 @users_router.get("/{username}", response_model=ApiResponse[UserProfileOut])
