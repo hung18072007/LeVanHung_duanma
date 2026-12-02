@@ -180,7 +180,7 @@ async def test_chunk_upload_resume_magic_bytes_and_post_feed_flow(
             f"/api/v1/media/{fake_id}/status",
             headers={"Authorization": f"Bearer {token_a}"},
         )
-        assert st_fake.json()["data"]["status"] == "FAILED"
+        assert st_fake.json()["data"]["status"] == "REJECTED"
 
         # 2. Test ảnh PNG thật + chunk upload + resume check
         png_bytes = _make_test_png_bytes(64, 64)

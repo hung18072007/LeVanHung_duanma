@@ -187,15 +187,42 @@ export interface SecurityOverviewOut {
   last_login_at?: string | null;
 }
 
+export interface MediaVariantOut {
+  variant_type: string;
+  mime_type: string;
+  file_size: number;
+  width?: number | null;
+  height?: number | null;
+  bitrate_kbps?: number | null;
+  codec?: string | null;
+  url?: string | null;
+}
+
 export interface MediaStatusOut {
   media_id: string;
   media_kind: string;
-  status: "INITIATED" | "UPLOADING" | "QUEUED" | "PROCESSING" | "READY" | "FAILED" | "DELETED";
+  status:
+    | "INITIATED"
+    | "UPLOADING"
+    | "QUEUED"
+    | "PROCESSING"
+    | "READY"
+    | "FAILED"
+    | "REJECTED"
+    | "DELETED";
+  visibility?: "PUBLIC" | "PRIVATE";
+  scan_status?: string;
   progress_pct: number;
+  size_bytes?: number;
   hls_manifest_url?: string | null;
   mp4_fallback_url?: string | null;
   public_url?: string | null;
   thumbnail_url?: string | null;
+  duration_ms?: number | null;
+  width?: number | null;
+  height?: number | null;
+  aspect_ratio?: string | null;
+  variant_items?: MediaVariantOut[];
   failure_reason?: string | null;
 }
 

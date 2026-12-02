@@ -1,12 +1,16 @@
 import logging
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from arq.connections import RedisSettings
+from sqlalchemy import select
 
 from core_shared.config import get_settings
 from core_shared.database import create_engine_and_sessionmaker
 from core_shared.logging import configure_logging
+from core_shared.storage import StorageAdapter
+from modules.media_pipeline.models import MediaAsset, MediaVariant
 from modules.media_pipeline.processor import process_media_asset
 from modules.studio.renderer import render_studio_project
 
@@ -41,13 +45,91 @@ async def render_studio_project_job(ctx: dict[str, Any], project_id_str: str) ->
         await engine.dispose()
 
 
+async def cleanup_expired_uploads_job(ctx: dict[str, Any]) -> int:
+    """Dọn dẹp các phiên upload hết hạn (24h) trong vùng cách ly."""
+    engine, factory = create_engine_and_sessionmaker()
+    storage = StorageAdapter()
+    cleaned = 0
+    try:
+        async with factory() as session:
+            now = datetime.now(UTC)
+            rows = (
+                (
+                    await session.execute(
+                        select(MediaAsset).where(
+                            MediaAsset.status.in_(("INITIATED", "PENDING_UPLOAD", "UPLOADING")),
+                            MediaAsset.expires_at.is_not(None),
+                            MediaAsset.expires_at < now,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for asset in rows:
+                if asset.quarantine_key:
+                    storage.abort_multipart_upload(
+                        bucket=storage.quarantine_bucket,
+                        object_key=asset.quarantine_key,
+                        upload_id=asset.s3_upload_id or "",
+                    )
+                asset.status = "DELETED"
+                asset.deleted_at = now
+                cleaned += 1
+            await session.commit()
+        return cleaned
+    finally:
+        await engine.dispose()
+
+
+async def delete_media_objects_job(ctx: dict[str, Any], media_id_str: str) -> int:
+    """Xóa toàn bộ object storage của các variant sau khi media bị soft delete."""
+    engine, factory = create_engine_and_sessionmaker()
+    storage = StorageAdapter()
+    deleted_count = 0
+    try:
+        async with factory() as session:
+            mid = uuid.UUID(media_id_str)
+            asset = (
+                await session.execute(select(MediaAsset).where(MediaAsset.id == mid))
+            ).scalar_one_or_none()
+            if asset is None:
+                return 0
+            bucket = storage.bucket_for_visibility(asset.visibility)
+            variants = (
+                (await session.execute(select(MediaVariant).where(MediaVariant.media_id == mid)))
+                .scalars()
+                .all()
+            )
+            for v in variants:
+                storage.delete_object(bucket, v.storage_key)
+                deleted_count += 1
+            if asset.quarantine_key:
+                storage.abort_multipart_upload(
+                    bucket=storage.quarantine_bucket,
+                    object_key=asset.quarantine_key,
+                    upload_id=asset.s3_upload_id or "",
+                )
+        return deleted_count
+    finally:
+        await engine.dispose()
+
+
 class MediaWorkerSettings:
     """Cấu hình cho vyro-media-worker (FFmpeg transcoding, EXIF strip, cleanup)."""
 
-    functions = [ping_worker, process_media_job, render_studio_project_job]
+    functions = [
+        ping_worker,
+        process_media_job,
+        render_studio_project_job,
+        cleanup_expired_uploads_job,
+        delete_media_objects_job,
+    ]
     queue_name = "q:media"
     max_jobs = 2
     job_timeout = 180
+    retry_jobs = True
+    max_tries = 3
 
     @staticmethod
     def redis_settings() -> RedisSettings:

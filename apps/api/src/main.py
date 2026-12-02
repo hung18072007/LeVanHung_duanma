@@ -20,6 +20,7 @@ from modules.admin_panel.router import router as admin_router
 from modules.ai_studio.router import router as ai_router
 from modules.creator_economy.router import router as creator_router
 from modules.media_pipeline.router import router as media_router
+from modules.media_pipeline.router import users_media_router
 from modules.messaging.router import router as messaging_router
 from modules.messaging.ws_router import ws_router
 from modules.notifications.handlers import register_notification_handlers
@@ -115,6 +116,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(system_router, prefix=settings.api_prefix)
     app.include_router(auth_router, prefix=settings.api_prefix)
+    app.include_router(users_media_router, prefix=settings.api_prefix)
     app.include_router(users_router, prefix=settings.api_prefix)
     app.include_router(media_router, prefix=settings.api_prefix)
     app.include_router(studio_router, prefix=settings.api_prefix)

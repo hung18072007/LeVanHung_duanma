@@ -1,28 +1,22 @@
 "use client";
 
 import {
-  ArrowDown,
-  ArrowUp,
   Camera,
-  CheckCircle2,
   Clapperboard,
   FileText,
   Film,
   ImagePlus,
   Layers,
-  Loader2,
-  Pause,
-  Play,
   Save,
   SlidersHorizontal,
   Sparkles,
-  Trash2,
-  Upload,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
+import { MediaPicker } from "@/components/media/MediaPicker";
+import { UploadManager, type UploadTaskItem } from "@/components/media/UploadManager";
 import { AppShell } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/Button";
 import {
@@ -37,15 +31,6 @@ import { useAuth } from "@/lib/auth-store";
 import { moveArrayItem } from "@/lib/social-helpers";
 import { consumeCreateHandoff } from "@/lib/studio-drafts";
 
-interface UploadedMediaItem {
-  localName: string;
-  mediaId: string;
-  kind: "VIDEO" | "IMAGE";
-  progressPct: number;
-  status: string;
-  previewUrl?: string;
-}
-
 export default function CreatePostPage() {
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
@@ -55,10 +40,11 @@ export default function CreatePostPage() {
   const [visibility, setVisibility] = useState<"PUBLIC" | "FOLLOWERS" | "PRIVATE">("PUBLIC");
   const [allowComments, setAllowComments] = useState(true);
   const [isSponsored, setIsSponsored] = useState(false);
-  const [uploads, setUploads] = useState<UploadedMediaItem[]>([]);
+  const [uploads, setUploads] = useState<UploadTaskItem[]>([]);
   const [drafts, setDrafts] = useState<PostOut[]>([]);
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
+  const abortedIdsRef = useRef<Set<string>>(new Set());
   const [publishing, setPublishing] = useState(false);
   const [aiSuggesting, setAiSuggesting] = useState(false);
   const [aiCaptions, setAiCaptions] = useState<string[]>([]);
@@ -71,6 +57,7 @@ export default function CreatePostPage() {
       setPostType(handoff.kind);
       setUploads([
         {
+          localId: handoff.mediaId,
           localName: handoff.name,
           mediaId: handoff.mediaId,
           kind: handoff.kind,
@@ -94,8 +81,33 @@ export default function CreatePostPage() {
     setPaused(pausedRef.current);
   };
 
-  const uploadSingleFile = async (file: File, kind: "VIDEO" | "IMAGE") => {
+  const uploadSingleFile = async (
+    file: File,
+    kind: "VIDEO" | "IMAGE",
+    existingLocalId?: string
+  ) => {
     setError(null);
+    const localId = existingLocalId ?? `${file.name}-${Date.now()}-${Math.random()}`;
+    const objectPreview = URL.createObjectURL(file);
+
+    setUploads((prev) => {
+      const rest = prev.filter((u) => u.localId !== localId);
+      return [
+        ...rest,
+        {
+          localId,
+          file,
+          localName: file.name,
+          sizeBytes: file.size,
+          kind,
+          progressPct: 5,
+          status: "UPLOADING",
+          previewUrl: objectPreview,
+          error: null,
+        },
+      ];
+    });
+
     const initRes = await apiFetch<{
       media_id: string;
       chunk_size_bytes: number;
@@ -112,54 +124,66 @@ export default function CreatePostPage() {
     });
 
     if (!initRes.success || !initRes.data) {
-      setError(initRes.error?.message || `Không thể khởi tạo upload cho ${file.name}.`);
+      const msg = initRes.error?.message || `Không thể khởi tạo upload cho ${file.name}.`;
+      setUploads((prev) =>
+        prev.map((u) => (u.localId === localId ? { ...u, status: "FAILED", error: msg } : u))
+      );
+      setError(msg);
       return;
     }
 
     const { media_id, chunk_size_bytes, upload_urls } = initRes.data;
-    setUploads((prev) => [
-      ...prev,
-      { localName: file.name, mediaId: media_id, kind, progressPct: 5, status: "UPLOADING" },
-    ]);
+    setUploads((prev) =>
+      prev.map((u) => (u.localId === localId ? { ...u, mediaId: media_id } : u))
+    );
 
     const { access } = getStoredTokens();
     const completedParts: { part_number: number; etag: string }[] = [];
 
     for (const part of upload_urls) {
       while (pausedRef.current) {
+        if (abortedIdsRef.current.has(localId)) return;
         await new Promise((r) => setTimeout(r, 300));
       }
+      if (abortedIdsRef.current.has(localId)) return;
+
       const start = (part.part_number - 1) * chunk_size_bytes;
       const end = Math.min(file.size, start + chunk_size_bytes);
       const chunk = file.slice(start, end);
 
       const isLocalChunk = part.url.includes("/media/uploads/");
-      const putRes = await fetch(part.url, {
-        method: "PUT",
-        headers: isLocalChunk && access ? { Authorization: `Bearer ${access}` } : {},
-        body: chunk,
-      });
-      if (!putRes.ok) {
-        setError(`Upload chunk #${part.part_number} thất bại. Bạn có thể thử tải lại.`);
+      try {
+        const putRes = await fetch(part.url, {
+          method: "PUT",
+          headers: isLocalChunk && access ? { Authorization: `Bearer ${access}` } : {},
+          body: chunk,
+        });
+        if (!putRes.ok) {
+          throw new Error(`HTTP ${putRes.status}`);
+        }
+        let etag = putRes.headers.get("ETag") || `"part-${part.part_number}"`;
+        if (isLocalChunk) {
+          const json = (await putRes.json()) as { data?: { etag?: string } };
+          if (json.data?.etag) etag = json.data.etag;
+        } else {
+          await apiFetch(`/media/uploads/${media_id}/parts`, {
+            method: "PATCH",
+            body: JSON.stringify({ part_number: part.part_number, etag, size_bytes: chunk.size }),
+          });
+        }
+        completedParts.push({ part_number: part.part_number, etag });
+        const pct = Math.round((completedParts.length / upload_urls.length) * 60);
+        setUploads((prev) =>
+          prev.map((u) => (u.localId === localId ? { ...u, progressPct: pct } : u))
+        );
+      } catch {
+        const errMsg = `Upload chunk #${part.part_number} thất bại. Bấm Thử lại để tiếp tục.`;
+        setUploads((prev) =>
+          prev.map((u) => (u.localId === localId ? { ...u, status: "FAILED", error: errMsg } : u))
+        );
+        setError(errMsg);
         return;
       }
-
-      let etag = putRes.headers.get("ETag") || `"part-${part.part_number}"`;
-      if (isLocalChunk) {
-        const json = (await putRes.json()) as { data?: { etag?: string } };
-        if (json.data?.etag) etag = json.data.etag;
-      } else {
-        await apiFetch(`/media/uploads/${media_id}/parts`, {
-          method: "PATCH",
-          body: JSON.stringify({ part_number: part.part_number, etag, size_bytes: chunk.size }),
-        });
-      }
-
-      completedParts.push({ part_number: part.part_number, etag });
-      const pct = Math.round((completedParts.length / upload_urls.length) * 60);
-      setUploads((prev) =>
-        prev.map((u) => (u.mediaId === media_id ? { ...u, progressPct: pct } : u))
-      );
     }
 
     const completeRes = await apiFetch(`/media/uploads/${media_id}/complete`, {
@@ -167,29 +191,36 @@ export default function CreatePostPage() {
       body: JSON.stringify({ parts: completedParts }),
     });
     if (!completeRes.success) {
-      setError(completeRes.error?.message || "Hoàn tất upload thất bại.");
+      const msg = completeRes.error?.message || "Hoàn tất upload thất bại.";
+      setUploads((prev) =>
+        prev.map((u) => (u.localId === localId ? { ...u, status: "FAILED", error: msg } : u))
+      );
+      setError(msg);
       return;
     }
 
-    // Poll trạng thái xử lý FFmpeg / EXIF strip cho tới READY hoặc FAILED
+    // Poll trạng thái kiểm tra bảo mật & xử lý media cho tới READY hoặc FAILED/REJECTED
     for (let attempt = 0; attempt < 60; attempt++) {
+      if (abortedIdsRef.current.has(localId)) return;
       const stRes = await apiFetch<MediaStatusOut>(`/media/${media_id}/status`);
       if (stRes.success && stRes.data) {
         const st = stRes.data;
         setUploads((prev) =>
           prev.map((u) =>
-            u.mediaId === media_id
+            u.localId === localId
               ? {
                   ...u,
                   status: st.status,
                   progressPct: st.progress_pct,
-                  previewUrl: st.thumbnail_url || st.public_url || undefined,
+                  previewUrl: st.thumbnail_url || st.public_url || u.previewUrl,
+                  durationMs: st.duration_ms ?? u.durationMs,
+                  error: st.failure_reason ?? null,
                 }
               : u
           )
         );
         if (st.status === "READY") return;
-        if (st.status === "FAILED") {
+        if (st.status === "FAILED" || st.status === "REJECTED") {
           setError(st.failure_reason || "Tệp media không hợp lệ.");
           return;
         }
@@ -198,31 +229,31 @@ export default function CreatePostPage() {
     }
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
-    if (files.length === 0) return;
+  const handleSelectFiles = async (selected: { file: File; kind: "VIDEO" | "IMAGE" }[]) => {
     if (postType === "VIDEO") {
       setUploads([]);
-      await uploadSingleFile(files[0], "VIDEO");
-    } else if (postType === "IMAGE") {
-      const maxImg = limits?.image_max_per_post ?? 10;
-      const sliced = files.slice(0, maxImg - uploads.length);
-      for (const f of sliced) {
-        await uploadSingleFile(f, "IMAGE");
-      }
-    } else if (postType === "MIXED") {
-      const sliced = files.slice(0, 10 - uploads.length);
-      for (const f of sliced) {
-        const kind: "VIDEO" | "IMAGE" = f.type.startsWith("video/") ? "VIDEO" : "IMAGE";
-        await uploadSingleFile(f, kind);
-      }
+      await uploadSingleFile(selected[0].file, "VIDEO");
+      return;
     }
+    // Bounded parallel uploads (tối đa 2 tệp đồng thời)
+    for (let i = 0; i < selected.length; i += 2) {
+      const batch = selected.slice(i, i + 2);
+      await Promise.all(batch.map((item) => uploadSingleFile(item.file, item.kind)));
+    }
+  };
+
+  const handleCancelOrRemove = async (item: UploadTaskItem) => {
+    abortedIdsRef.current.add(item.localId);
+    if (item.mediaId && item.status !== "READY") {
+      await apiFetch(`/media/${item.mediaId}/multipart/abort`, { method: "POST" });
+    }
+    setUploads((prev) => prev.filter((u) => u.localId !== item.localId));
   };
 
   const submitPost = async (targetStatus: "PUBLISHED" | "DRAFT") => {
     if (publishing) return;
     setError(null);
-    const readyItems = uploads.filter((u) => u.status === "READY");
+    const readyItems = uploads.filter((u) => u.status === "READY" && u.mediaId);
     if (postType === "TEXT" && !caption.trim()) {
       setError("Bài viết văn bản không được để trống.");
       return;
@@ -245,7 +276,7 @@ export default function CreatePostPage() {
           media_items:
             postType === "TEXT"
               ? []
-              : readyItems.map((item, idx) => ({ media_id: item.mediaId, sort_order: idx })),
+              : readyItems.map((item, idx) => ({ media_id: item.mediaId!, sort_order: idx })),
         }),
       });
       if (!res.success || !res.data) {
@@ -338,105 +369,24 @@ export default function CreatePostPage() {
         <form onSubmit={handlePublish} className="grid gap-6 md:grid-cols-12">
           {postType !== "TEXT" && (
             <div className="md:col-span-6 rounded-3xl border vyro-border bg-surface p-5 space-y-4">
-              <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed vyro-border p-8 text-center cursor-pointer hover:border-brand-indigo/60">
-                <Upload className="h-8 w-8 text-brand-pulse" />
-                <span className="mt-3 text-sm font-medium">
-                  {postType === "VIDEO"
-                    ? "Chọn Video (MP4, MOV, WebM)"
-                    : postType === "MIXED"
-                    ? "Chọn Ảnh & Video kết hợp (Tối đa 10)"
-                    : "Chọn 1–10 Ảnh (JPG, PNG, WEBP)"}
-                </span>
-                <span className="mt-1 font-mono text-xs text-ink-secondary">
-                  {postType === "VIDEO"
-                    ? `Tối đa ${limits?.video_max_size_mb ?? 250}MB • ${limits?.video_max_duration_sec ?? 180}s • ${limits?.video_max_height ?? 1080}p`
-                    : `Tối đa ${limits?.image_max_size_mb ?? 20}MB/ảnh • ${limits?.image_max_per_post ?? 10} tệp`}
-                </span>
-                <input
-                  type="file"
-                  accept={
-                    postType === "VIDEO"
-                      ? "video/mp4,video/quicktime,video/webm"
-                      : postType === "MIXED"
-                      ? "image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm"
-                      : "image/jpeg,image/png,image/webp"
-                  }
-                  multiple={postType === "IMAGE" || postType === "MIXED"}
-                  onChange={handleFileChange}
-                  className="hidden"
-                />
-              </label>
+              <MediaPicker
+                postType={postType}
+                limits={limits}
+                currentCount={uploads.length}
+                onSelectFiles={(files) => void handleSelectFiles(files)}
+                onValidationError={(msg) => setError(msg)}
+              />
 
-              {uploads.length > 0 && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs text-ink-secondary">Tiến trình Chunk Upload &amp; Sắp xếp</span>
-                    <button
-                      type="button"
-                      onClick={togglePause}
-                      className="inline-flex items-center gap-1 text-xs text-brand-pulse"
-                    >
-                      {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-                      {paused ? "Tiếp tục" : "Tạm dừng"}
-                    </button>
-                  </div>
-                  {uploads.map((u, idx) => (
-                    <div key={u.mediaId} className="rounded-xl border vyro-border bg-elevated p-3 space-y-2">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="truncate font-medium">
-                          #{idx + 1} · {u.localName}
-                        </span>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {idx > 0 && (
-                            <button
-                              type="button"
-                              aria-label="Di chuyển lên"
-                              onClick={() => setUploads((prev) => moveArrayItem(prev, idx, idx - 1))}
-                              className="rounded p-1 hover:bg-surface"
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                          {idx < uploads.length - 1 && (
-                            <button
-                              type="button"
-                              aria-label="Di chuyển xuống"
-                              onClick={() => setUploads((prev) => moveArrayItem(prev, idx, idx + 1))}
-                              className="rounded p-1 hover:bg-surface"
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            aria-label="Xóa media"
-                            onClick={() =>
-                              setUploads((prev) => prev.filter((item) => item.mediaId !== u.mediaId))
-                            }
-                            className="rounded p-1 text-red-400 hover:bg-red-500/10"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                          <span className="inline-flex items-center gap-1 font-mono ml-1">
-                            {u.status === "READY" ? (
-                              <CheckCircle2 className="h-3.5 w-3.5 text-green-400" />
-                            ) : (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-pulse" />
-                            )}
-                            {u.progressPct}%
-                          </span>
-                        </div>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                        <div
-                          className="h-full bg-brand-pulse transition-all"
-                          style={{ width: `${u.progressPct}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <UploadManager
+                items={uploads}
+                paused={paused}
+                onTogglePause={togglePause}
+                onMove={(fromIdx, toIdx) => setUploads((prev) => moveArrayItem(prev, fromIdx, toIdx))}
+                onRetry={(item) => {
+                  if (item.file) void uploadSingleFile(item.file, item.kind, item.localId);
+                }}
+                onCancelOrRemove={(item) => void handleCancelOrRemove(item)}
+              />
             </div>
           )}
 
@@ -455,7 +405,6 @@ export default function CreatePostPage() {
                     setAiSuggesting(true);
                     const res = await apiFetch<{
                       structured_output?: { captions?: Record<string, string> };
-                      reply?: string;
                     }>("/ai/agents/caption/invoke", {
                       method: "POST",
                       body: JSON.stringify({
@@ -548,11 +497,7 @@ export default function CreatePostPage() {
             )}
 
             <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => router.back()}
-              >
+              <Button type="button" variant="ghost" onClick={() => router.back()}>
                 Hủy
               </Button>
               <Button
@@ -566,9 +511,7 @@ export default function CreatePostPage() {
               <Button
                 type="submit"
                 loading={publishing}
-                disabled={
-                  postType !== "TEXT" && !uploads.some((u) => u.status === "READY")
-                }
+                disabled={postType !== "TEXT" && !uploads.some((u) => u.status === "READY")}
                 className="flex-1"
               >
                 Xuất bản bài đăng

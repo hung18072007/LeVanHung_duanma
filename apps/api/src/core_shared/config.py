@@ -53,7 +53,18 @@ class Settings(BaseSettings):
     s3_region: str = "auto"
     s3_quarantine_bucket: str = "vyro-quarantine"
     s3_public_bucket: str = "vyro-public"
+    s3_private_bucket: str = "vyro-private"
     cdn_public_base_url: str = "http://127.0.0.1:8000/api/v1/media/files"
+
+    # Media Processing, FFmpeg & Malware Scanning
+    ffmpeg_path: str = ""
+    ffprobe_path: str = ""
+    ffmpeg_threads: int = 2
+    ffmpeg_timeout_seconds: int = 150
+    clamav_host: str = ""
+    clamav_port: int = 3310
+    media_fail_closed_on_missing_scanner: bool = False
+    media_max_concurrent_uploads_per_user: int = 5
 
     # Google OAuth 2.0 (Optional until configured)
     google_client_id: str = ""
