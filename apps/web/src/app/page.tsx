@@ -34,7 +34,7 @@ const ECOSYSTEM_MODULES = [
     icon: Camera,
     title: "Camera & Bộ lọc WebGL Realtime",
     desc: "Quay nhiều phân đoạn, tùy chỉnh tỷ lệ 9:16/1:1/16:9, bộ lọc điện ảnh và lưu nháp ngoại tuyến.",
-    href: "/studio/camera",
+    href: "/camera",
     badge: "Camera Pro",
   },
   {

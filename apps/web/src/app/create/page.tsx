@@ -321,7 +321,7 @@ export default function CreatePostPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="font-display text-2xl font-bold">Tạo bài đăng mới</h1>
           <div className="flex flex-wrap items-center gap-2">
-            <Link href="/studio/camera">
+            <Link href="/camera">
               <Button variant="secondary" size="sm">
                 <Camera className="h-4 w-4 text-brand-coral" /> Camera
               </Button>

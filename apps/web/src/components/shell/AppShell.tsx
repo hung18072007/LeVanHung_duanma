@@ -138,7 +138,7 @@ function DefaultRightPanel() {
         <p className="font-display text-sm font-semibold">Lối tắt Sáng tạo</p>
         <div className="grid grid-cols-2 gap-2">
           <Link
-            href="/studio/camera"
+            href="/camera"
             className="rounded-xl border vyro-border bg-surface px-3 py-2 text-center hover:border-brand-indigo/60"
           >
             Camera Studio

@@ -118,7 +118,7 @@ export async function uploadStudioBlobToPipeline(
           previewUrl: stRes.data.thumbnail_url || stRes.data.public_url || undefined,
         };
       }
-      if (stRes.data.status === "FAILED") {
+      if (stRes.data.status === "FAILED" || stRes.data.status === "REJECTED") {
         return { error: stRes.data.failure_reason || "Xử lý media thất bại." };
       }
     }
