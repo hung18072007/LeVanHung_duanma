@@ -153,10 +153,25 @@ class MediaWorkerSettings:
         logger.info("vyro-media-worker started")
 
 
+async def run_agent_task_job(ctx: dict[str, Any], task_id_str: str, user_role: str = "USER") -> str:
+    """Task ARQ thực thi AI Agent Workflow đa bước có persistence & checkpoint."""
+    from modules.ai_agents.engine import AgentOrchestrator
+
+    engine, factory = create_engine_and_sessionmaker()
+    try:
+        async with factory() as session:
+            await AgentOrchestrator(session).execute_task_until_pause_or_done(
+                uuid.UUID(task_id_str), user_role=user_role
+            )
+        return "done"
+    finally:
+        await engine.dispose()
+
+
 class AIWorkerSettings:
     """Cấu hình cho vyro-ai-worker (AI Agents, RAG embeddings, Analytics rollups)."""
 
-    functions = [ping_worker]
+    functions = [ping_worker, run_agent_task_job]
     queue_name = "q:ai"
     max_jobs = 8
     job_timeout = 120

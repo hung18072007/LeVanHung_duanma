@@ -98,6 +98,13 @@ class Settings(BaseSettings):
     ollama_base_url: str = ""
     ollama_model: str = "llama3.1"
 
+    # Autonomous AI Agent Platform (Prompt 10)
+    ai_agent_max_steps: int = 12
+    ai_agent_max_concurrent_tasks: int = 3
+    ai_agent_task_timeout_seconds: int = 180
+    ai_agent_max_budget_usd: float = 2.0
+    ai_agent_approval_ttl_minutes: int = 60
+
 
 @lru_cache
 def get_settings() -> Settings:

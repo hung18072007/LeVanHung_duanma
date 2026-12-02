@@ -304,6 +304,12 @@ export default function AICreatorStudioPage() {
               Creator Studio (7 Công cụ)
             </Link>
             <Link
+              href="/ai/agents"
+              className="rounded-xl border vyro-border bg-elevated px-3 py-1.5 text-xs font-medium hover:border-brand-pulse"
+            >
+              AI Agent Center
+            </Link>
+            <Link
               href="/ai/studio"
               className="rounded-xl border vyro-border bg-elevated px-3 py-1.5 text-xs font-medium hover:border-brand-pulse"
             >

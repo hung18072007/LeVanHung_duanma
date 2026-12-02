@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core_shared.database import get_db_session
 from core_shared.schemas import ApiResponse
-from modules.ai_studio.agents import AGENT_SPECS
 from modules.ai_studio.creator_service import CreatorAssistantService
 from modules.ai_studio.providers import list_allowed_models, resolve_default_provider_and_model
 from modules.ai_studio.schemas import (
@@ -513,27 +512,6 @@ async def get_ai_limits(
 
 
 # Legacy Phase 4 Routes (Preserved intact for backward compatibility)
-@router.get("/agents", response_model=ApiResponse[list[dict[str, object]]])
-async def list_agents(
-    current_user: AuthenticatedUser = Depends(get_current_user),
-) -> ApiResponse[list[dict[str, object]]]:
-    items: list[dict[str, object]] = []
-    for spec in AGENT_SPECS.values():
-        accessible = not spec.required_roles or current_user.role in spec.required_roles
-        items.append(
-            {
-                "name": spec.name,
-                "display_name": spec.display_name,
-                "description": spec.description,
-                "allowed_tools": list(spec.allowed_tools),
-                "allowed_actions": list(spec.allowed_actions),
-                "restricted": bool(spec.required_roles),
-                "accessible": accessible,
-            }
-        )
-    return ApiResponse.ok(items)
-
-
 @router.post("/threads", response_model=ApiResponse[AIThreadOut])
 async def create_thread(
     payload: CreateAIThreadRequest = Body(default_factory=CreateAIThreadRequest),

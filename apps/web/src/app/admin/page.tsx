@@ -11,6 +11,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { AppShell } from "@/components/shell/AppShell";
@@ -279,14 +280,21 @@ export default function AdminDashboardPage() {
                       {aiOverview.pending_actions_count}
                     </p>
                   </div>
-                  <Button
-                    size="sm"
-                    variant={aiOverview.ai_enabled ? "danger" : "primary"}
-                    onClick={() => void toggleAIKillSwitch()}
-                  >
-                    <Power className="h-3.5 w-3.5" />
-                    {aiOverview.ai_enabled ? "Tạm tắt AI (Kill-Switch)" : "Bật lại AI"}
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Link href="/admin/ai-agents">
+                      <Button size="sm" variant="secondary">
+                        Quản trị AI Agents &amp; Tools
+                      </Button>
+                    </Link>
+                    <Button
+                      size="sm"
+                      variant={aiOverview.ai_enabled ? "danger" : "primary"}
+                      onClick={() => void toggleAIKillSwitch()}
+                    >
+                      <Power className="h-3.5 w-3.5" />
+                      {aiOverview.ai_enabled ? "Tạm tắt AI (Kill-Switch)" : "Bật lại AI"}
+                    </Button>
+                  </div>
                 </section>
 
                 {aiUsageStats && (

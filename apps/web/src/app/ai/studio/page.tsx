@@ -76,7 +76,7 @@ export default function AIStudioPage() {
       apiFetch<PendingAction[]>("/ai/actions/pending"),
     ]);
     if (agRes.success && agRes.data) {
-      setAgents(agRes.data);
+      setAgents(agRes.data.filter((a) => !("is_autonomous" in a) || !(a as { is_autonomous?: boolean }).is_autonomous));
     }
     if (pendingRes.success && pendingRes.data) {
       setPendingActions(pendingRes.data);
@@ -179,6 +179,12 @@ export default function AIStudioPage() {
             >
               <Sparkles className="h-4 w-4 text-brand-indigo" />
               Creator Studio (7 Công cụ)
+            </Link>
+            <Link
+              href="/ai/agents"
+              className="rounded-xl border vyro-border bg-surface px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-brand-pulse/60 flex items-center gap-1.5"
+            >
+              AI Agent Center
             </Link>
           </div>
         </header>
