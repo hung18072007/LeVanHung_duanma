@@ -1,17 +1,21 @@
 "use client";
 
-import { BadgeCheck, Ban, Flag, Settings } from "lucide-react";
+import { BadgeCheck, Ban, Flag, MessageCircle, Settings } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
+import { useToast } from "@/components/ui/Toast";
 import { apiFetch, type PostOut, type UserProfileOut, type UserSummary } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-store";
 
 export function ProfileView({ username }: { username: string }) {
+  const router = useRouter();
+  const { pushToast } = useToast();
   const { user, refreshUser } = useAuth();
   const [profile, setProfile] = useState<UserProfileOut | null>(null);
   const [tab, setTab] = useState<"posts" | "saved" | "liked">("posts");
@@ -197,6 +201,29 @@ export function ProfileView({ username }: { username: string }) {
                         : profile.following_status === "PENDING"
                         ? "Đã gửi yêu cầu"
                         : "Theo dõi"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={async () => {
+                        const convRes = await apiFetch<{ id: string }>("/conversations", {
+                          method: "POST",
+                          body: JSON.stringify({
+                            conv_type: "DIRECT",
+                            participant_ids: [profile.id],
+                          }),
+                        });
+                        if (!convRes.success || !convRes.data) {
+                          pushToast(
+                            convRes.error?.message || "Không thể mở cuộc trò chuyện.",
+                            "error"
+                          );
+                          return;
+                        }
+                        router.push(`/messages?conversationId=${convRes.data.id}`);
+                      }}
+                    >
+                      <MessageCircle className="h-4 w-4" /> Nhắn tin
                     </Button>
                     <Button variant="ghost" size="sm" onClick={handleBlock} aria-label="Chặn">
                       <Ban className="h-4 w-4" />

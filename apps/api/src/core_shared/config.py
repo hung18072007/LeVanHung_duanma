@@ -105,6 +105,15 @@ class Settings(BaseSettings):
     ai_agent_max_budget_usd: float = 2.0
     ai_agent_approval_ttl_minutes: int = 60
 
+    # Real-time Messaging, Notifications & Web Push (Prompt 11)
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:admin@vyro.social"
+    ws_max_connections_per_user: int = 5
+    messaging_rate_limit_per_minute: int = 40
+    messaging_edit_window_minutes: int = 15
+    messaging_unsend_window_minutes: int = 1440
+
 
 @lru_cache
 def get_settings() -> Settings:

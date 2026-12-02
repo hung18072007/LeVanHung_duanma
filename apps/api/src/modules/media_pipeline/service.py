@@ -36,6 +36,11 @@ from modules.media_pipeline.schemas import (
     UploadPartUrlOut,
     UploadResumeOut,
 )
+from modules.media_pipeline.validation import (
+    ALLOWED_AUDIO_MIMES,
+    ALLOWED_DOCUMENT_MIMES,
+    is_safe_document_filename,
+)
 from modules.social_feed.models import Post, PostMedia
 from modules.system_configs.service import SystemConfigService
 
@@ -78,6 +83,42 @@ class MediaPipelineService:
                     status_code=413,
                     code="FILE_TOO_LARGE",
                     message=f"Video vượt quá giới hạn {limits.video_max_size_mb}MB.",
+                    details={"max_bytes": max_bytes},
+                )
+        elif payload.media_kind == "AUDIO":
+            max_bytes = 20 * 1024 * 1024
+            if payload.declared_mime not in ALLOWED_AUDIO_MIMES:
+                raise AppError(
+                    status_code=415,
+                    code="UNSUPPORTED_MEDIA_TYPE",
+                    message="Chỉ hỗ trợ tệp âm thanh WebM, OGG, MP3, WAV hoặc M4A.",
+                )
+            if payload.size_bytes > max_bytes:
+                raise AppError(
+                    status_code=413,
+                    code="FILE_TOO_LARGE",
+                    message="Tin nhắn thoại/âm thanh vượt quá giới hạn 20MB.",
+                    details={"max_bytes": max_bytes},
+                )
+        elif payload.media_kind == "DOCUMENT":
+            max_bytes = 25 * 1024 * 1024
+            if not is_safe_document_filename(payload.filename):
+                raise AppError(
+                    status_code=415,
+                    code="DANGEROUS_FILE_TYPE",
+                    message="Định dạng tên tệp không được phép hoặc có nguy cơ bảo mật.",
+                )
+            if payload.declared_mime not in ALLOWED_DOCUMENT_MIMES:
+                raise AppError(
+                    status_code=415,
+                    code="UNSUPPORTED_MEDIA_TYPE",
+                    message="Chỉ hỗ trợ tệp PDF, TXT, CSV, MD, JSON, ZIP hoặc Office.",
+                )
+            if payload.size_bytes > max_bytes:
+                raise AppError(
+                    status_code=413,
+                    code="FILE_TOO_LARGE",
+                    message="Tệp đính kèm vượt quá giới hạn 25MB.",
                     details={"max_bytes": max_bytes},
                 )
         elif payload.media_kind in ("IMAGE", "AVATAR", "COVER"):
@@ -464,6 +505,32 @@ class MediaPipelineService:
             )
         return await self._build_status_out(asset)
 
+    async def _can_access_private_media(
+        self, viewer_id: uuid.UUID | None, asset: MediaAsset
+    ) -> bool:
+        if viewer_id is None:
+            return False
+        if asset.owner_id == viewer_id:
+            return True
+        from modules.messaging.models import ConversationMember, Message, MessageAttachment
+
+        shared = (
+            await self._session.execute(
+                select(ConversationMember.user_id)
+                .join(Message, Message.conversation_id == ConversationMember.conversation_id)
+                .join(MessageAttachment, MessageAttachment.message_id == Message.id)
+                .where(
+                    MessageAttachment.media_id == asset.id,
+                    ConversationMember.user_id == viewer_id,
+                    ConversationMember.left_at.is_(None),
+                    Message.deleted_at.is_(None),
+                    Message.unsent_at.is_(None),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        return shared is not None
+
     async def get_delivery(
         self, viewer_id: uuid.UUID | None, media_id: uuid.UUID
     ) -> MediaDeliveryOut:
@@ -477,10 +544,12 @@ class MediaPipelineService:
                 code="MEDIA_NOT_READY",
                 message="Không thể phân phối tệp media chưa qua kiểm tra.",
             )
-        if asset.visibility == "PRIVATE" and asset.owner_id != viewer_id:
+        if asset.visibility == "PRIVATE" and not await self._can_access_private_media(
+            viewer_id, asset
+        ):
             raise ForbiddenError(
                 code="FORBIDDEN_MEDIA_ACCESS",
-                message="Media riêng tư chỉ dành cho chủ sở hữu.",
+                message="Media riêng tư chỉ dành cho chủ sở hữu hoặc thành viên hội thoại.",
             )
 
         variants = (
@@ -518,9 +587,17 @@ class MediaPipelineService:
         )
 
     async def get_private_variant_key(
-        self, owner_id: uuid.UUID, media_id: uuid.UUID, variant_type: str
+        self, viewer_id: uuid.UUID, media_id: uuid.UUID, variant_type: str
     ) -> tuple[str, str]:
-        asset = await self._require_owned_asset(owner_id, media_id)
+        asset = (
+            await self._session.execute(select(MediaAsset).where(MediaAsset.id == media_id))
+        ).scalar_one_or_none()
+        if asset is None or asset.status == "DELETED":
+            raise NotFoundError(code="MEDIA_NOT_FOUND", message="Không tìm thấy tệp media.")
+        if not await self._can_access_private_media(viewer_id, asset):
+            raise ForbiddenError(
+                code="FORBIDDEN", message="Bạn không có quyền truy cập tệp media này."
+            )
         if asset.status != "READY":
             raise ForbiddenError(code="MEDIA_NOT_READY", message="Media chưa sẵn sàng.")
         variant = (

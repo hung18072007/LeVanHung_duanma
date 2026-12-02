@@ -20,11 +20,13 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { ThemeToggle } from "@/components/common/ThemeToggle";
+import { NotificationBellDropdown } from "@/components/notifications/NotificationBellDropdown";
 import { Avatar } from "@/components/ui/Avatar";
 import { Drawer } from "@/components/ui/Overlay";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { apiFetch, type HashtagOut } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-store";
+import { useRealtime } from "@/lib/realtime-store";
 import { cn } from "@/lib/utils";
 
 export interface AppShellProps {
@@ -41,6 +43,8 @@ export interface AppShellProps {
     | "settings"
     | "ai";
   rightPanel?: React.ReactNode;
+  hideRightPanel?: boolean;
+  fullHeight?: boolean;
   children: React.ReactNode;
 }
 
@@ -155,14 +159,22 @@ function DefaultRightPanel() {
   );
 }
 
-export function AppShell({ activeNav = "feed", rightPanel, children }: AppShellProps) {
+export function AppShell({
+  activeNav = "feed",
+  rightPanel,
+  hideRightPanel = false,
+  fullHeight = false,
+  children,
+}: AppShellProps) {
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
+  const { unreadMessages, unreadNotifications } = useRealtime();
+  const { user } = useAuth();
   const resolvedRightPanel = rightPanel ?? <DefaultRightPanel />;
 
   return (
     <div className="min-h-dvh bg-canvas text-ink-primary flex flex-col md:flex-row">
       {/* Tablet Rail (72px) & Desktop Left Sidebar (240px) */}
-      <aside className="hidden md:flex md:w-[72px] lg:w-60 shrink-0 flex-col justify-between border-r vyro-border vyro-glass px-3 py-4 sticky top-0 h-dvh overflow-y-auto">
+      <aside className="hidden md:flex md:w-[72px] lg:w-60 shrink-0 flex-col justify-between border-r vyro-border vyro-glass px-3 py-4 sticky top-0 h-dvh overflow-y-auto overflow-x-hidden">
         <div className="flex flex-col gap-4">
           <div className="flex items-center justify-between px-1.5">
             <Link href="/" className="flex items-center gap-2.5">
@@ -173,7 +185,8 @@ export function AppShell({ activeNav = "feed", rightPanel, children }: AppShellP
                 VYRO
               </span>
             </Link>
-            <div className="hidden lg:block">
+            <div className="hidden lg:flex items-center gap-1.5">
+              {user && <NotificationBellDropdown align="left" />}
               <ThemeToggle />
             </div>
           </div>
@@ -182,22 +195,35 @@ export function AppShell({ activeNav = "feed", rightPanel, children }: AppShellP
             {DESKTOP_NAV.map((item) => {
               const Icon = item.icon;
               const isActive = activeNav === item.id;
+              const badgeCount =
+                item.id === "messages"
+                  ? unreadMessages
+                  : item.id === "notifications"
+                  ? unreadNotifications
+                  : 0;
               return (
                 <Link
                   key={item.id}
                   href={item.href}
                   aria-label={item.label}
                   className={cn(
-                    "flex items-center justify-center lg:justify-start gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-indigo/70",
+                    "relative flex items-center justify-center lg:justify-between gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-indigo/70",
                     isActive
                       ? "bg-brand-indigo/15 text-ink-primary"
                       : "text-ink-secondary hover:bg-white/5 hover:text-ink-primary"
                   )}
                 >
-                  <Icon
-                    className={cn("h-[18px] w-[18px] shrink-0", isActive && "text-brand-pulse")}
-                  />
-                  <span className="hidden lg:inline truncate">{item.label}</span>
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon
+                      className={cn("h-[18px] w-[18px] shrink-0", isActive && "text-brand-pulse")}
+                    />
+                    <span className="hidden lg:inline truncate">{item.label}</span>
+                  </span>
+                  {badgeCount > 0 && (
+                    <span className="hidden lg:inline-flex min-w-[20px] h-5 items-center justify-center rounded-full bg-brand-coral px-1.5 font-mono text-[10px] font-bold text-white">
+                      {badgeCount > 99 ? "99+" : badgeCount}
+                    </span>
+                  )}
                 </Link>
               );
             })}
@@ -221,7 +247,8 @@ export function AppShell({ activeNav = "feed", rightPanel, children }: AppShellP
             <span className="hidden lg:inline">Khám phá nhanh</span>
           </button>
 
-          <div className="lg:hidden flex justify-center pt-1">
+          <div className="lg:hidden flex flex-col items-center gap-2 pt-1">
+            {user && <NotificationBellDropdown align="left" />}
             <ThemeToggle compact />
           </div>
         </div>
@@ -247,13 +274,17 @@ export function AppShell({ activeNav = "feed", rightPanel, children }: AppShellP
           >
             <Search className="h-4 w-4" />
           </Link>
-          <Link
-            href="/notifications"
-            aria-label="Thông báo"
-            className="rounded-xl border vyro-border bg-elevated p-2 text-ink-secondary"
-          >
-            <Bell className="h-4 w-4" />
-          </Link>
+          {user ? (
+            <NotificationBellDropdown align="right" />
+          ) : (
+            <Link
+              href="/notifications"
+              aria-label="Thông báo"
+              className="rounded-xl border vyro-border bg-elevated p-2 text-ink-secondary"
+            >
+              <Bell className="h-4 w-4" />
+            </Link>
+          )}
           <ThemeToggle compact />
         </div>
       </header>
@@ -263,15 +294,20 @@ export function AppShell({ activeNav = "feed", rightPanel, children }: AppShellP
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.22 }}
-        className="flex-1 min-w-0 pb-24 md:pb-6"
+        className={cn(
+          "flex-1 min-w-0",
+          fullHeight ? "h-[calc(100dvh-7.25rem)] md:h-dvh overflow-hidden" : "pb-24 md:pb-6"
+        )}
       >
         {children}
       </motion.main>
 
       {/* Desktop Right Panel (320px) */}
-      <aside className="hidden xl:block w-80 shrink-0 border-l vyro-border bg-surface/60 p-5 sticky top-0 h-dvh overflow-y-auto">
-        {resolvedRightPanel}
-      </aside>
+      {!hideRightPanel && (
+        <aside className="hidden xl:block w-80 shrink-0 border-l vyro-border bg-surface/60 p-5 sticky top-0 h-dvh overflow-y-auto">
+          {resolvedRightPanel}
+        </aside>
+      )}
 
       {/* Tablet & Mobile Right Insights Drawer */}
       <Drawer
@@ -317,12 +353,17 @@ export function AppShell({ activeNav = "feed", rightPanel, children }: AppShellP
         <Link
           href="/messages"
           className={cn(
-            "flex flex-col items-center gap-0.5 text-[11px]",
+            "relative flex flex-col items-center gap-0.5 text-[11px]",
             activeNav === "messages" ? "text-brand-pulse" : "text-ink-secondary"
           )}
         >
           <MessageCircle className="h-5 w-5" />
           <span>Hộp thư</span>
+          {unreadMessages > 0 && (
+            <span className="absolute -top-1 right-0 flex min-w-[16px] h-4 items-center justify-center rounded-full bg-brand-coral px-1 font-mono text-[9px] font-bold text-white">
+              {unreadMessages > 99 ? "99+" : unreadMessages}
+            </span>
+          )}
         </Link>
         <Link
           href="/profile"

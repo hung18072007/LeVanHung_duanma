@@ -654,6 +654,16 @@ class UsersAuthService:
             ip_address=ip_address,
         )
         await self._session.commit()
+        await event_bus.publish(
+            DomainEvent(
+                event_name="account.security_alert",
+                payload={
+                    "user_id": str(user.id),
+                    "action": "PASSWORD_CHANGED",
+                    "text": "Mật khẩu tài khoản VYRO của bạn vừa được thay đổi.",
+                },
+            )
+        )
 
     async def list_sessions(
         self,
@@ -820,6 +830,16 @@ class UsersAuthService:
             diff_json={"revoked_sessions": len(sessions)},
         )
         await self._session.commit()
+        await event_bus.publish(
+            DomainEvent(
+                event_name="account.security_alert",
+                payload={
+                    "user_id": str(user.id),
+                    "action": "PASSWORD_RESET",
+                    "text": "Mật khẩu tài khoản VYRO của bạn vừa được đặt lại.",
+                },
+            )
+        )
 
     def build_google_oauth_url(self, code_challenge: str) -> GoogleOAuthUrlOut:
         settings = get_settings()

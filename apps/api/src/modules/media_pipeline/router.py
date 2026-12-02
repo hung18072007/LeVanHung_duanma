@@ -284,9 +284,7 @@ async def serve_local_public_file(object_key: str, response: Response) -> FileRe
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": CDNDeliveryService.PUBLIC_IMMUTABLE_CACHE,
     }
-    if mime is None or not (
-        mime.startswith("image/") or mime.startswith("video/") or "mpegurl" in mime
-    ):
+    if mime is None or not (mime.startswith(("image/", "video/", "audio/")) or "mpegurl" in mime):
         headers["Content-Disposition"] = f'attachment; filename="{file_path.name}"'
 
     return FileResponse(

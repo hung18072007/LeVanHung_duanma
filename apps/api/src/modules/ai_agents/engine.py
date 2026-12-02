@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core_shared.config import get_settings
 from core_shared.database import generate_uuid7
+from core_shared.event_bus import DomainEvent, event_bus
 from core_shared.exceptions import (
     ForbiddenError,
     NotFoundError,
@@ -665,8 +666,9 @@ class AgentOrchestrator:
                         with contextlib.suppress(Exception):
                             await NotificationService(self._session).create_and_push(
                                 recipient_id=task.user_id,
-                                actor_id=task.user_id,
+                                actor_id=None,
                                 notif_type="AI_AGENT_APPROVAL",
+                                category="AI_AGENT",
                                 entity_type="ai_task",
                                 entity_id=task.id,
                                 payload_json={"text": f"AI Agent chờ phê duyệt: {step.title}"},
@@ -794,6 +796,18 @@ class AgentOrchestrator:
             metadata={"steps_completed": len(step_outputs)},
         )
         await self._session.commit()
+        with contextlib.suppress(Exception):
+            await event_bus.publish(
+                DomainEvent(
+                    event_name="ai_agent.task_finished",
+                    payload={
+                        "user_id": str(task.user_id),
+                        "task_id": str(task.id),
+                        "status": task.status,
+                        "title": task.title,
+                    },
+                )
+            )
 
     async def _fail_task(self, task: AITask, message: str) -> None:
         task.status = "FAILED"
@@ -808,6 +822,18 @@ class AgentOrchestrator:
             metadata={"error": message[:300]},
         )
         await self._session.commit()
+        with contextlib.suppress(Exception):
+            await event_bus.publish(
+                DomainEvent(
+                    event_name="ai_agent.task_finished",
+                    payload={
+                        "user_id": str(task.user_id),
+                        "task_id": str(task.id),
+                        "status": "FAILED",
+                        "title": task.title,
+                    },
+                )
+            )
 
     async def _mark_task_canceled(self, task: AITask, steps: Sequence[AITaskStep]) -> None:
         now = datetime.now(UTC)

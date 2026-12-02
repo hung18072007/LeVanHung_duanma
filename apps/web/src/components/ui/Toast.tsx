@@ -15,10 +15,12 @@ interface ToastItem {
 
 interface ToastContextValue {
   showToast: (input: { title: string; description?: string; variant?: ToastVariant }) => void;
+  pushToast: (title: string, variant?: ToastVariant) => void;
 }
 
 const ToastContext = createContext<ToastContextValue>({
   showToast: () => {},
+  pushToast: () => {},
 });
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
@@ -45,8 +47,15 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     [dismiss]
   );
 
+  const pushToast = useCallback(
+    (title: string, variant: ToastVariant = "info") => {
+      showToast({ title, variant });
+    },
+    [showToast]
+  );
+
   return (
-    <ToastContext.Provider value={{ showToast }}>
+    <ToastContext.Provider value={{ showToast, pushToast }}>
       {children}
       <div
         aria-live="polite"

@@ -1233,6 +1233,7 @@ class SocialFeedService:
                     "actor_id": str(author_id),
                     "recipient_id": str(reply_to_user_id or post.author_id),
                     "is_reply": bool(root_parent_id),
+                    "content": comment.content,
                 },
             )
         )

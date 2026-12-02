@@ -22,6 +22,9 @@ class MediaSummary:
     width: int | None
     height: int | None
     duration_ms: int | None
+    original_filename: str | None = None
+    mime_type: str | None = None
+    size_bytes: int = 0
 
 
 class MediaFacade:
@@ -44,6 +47,9 @@ class MediaFacade:
             width=row.width,
             height=row.height,
             duration_ms=row.duration_ms,
+            original_filename=row.original_filename,
+            mime_type=row.detected_mime or row.declared_mime,
+            size_bytes=row.processed_size_bytes or row.size_bytes or 0,
         )
 
     async def require_owned_ready_media(

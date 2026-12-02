@@ -10,6 +10,7 @@ import {
   Heart,
   MessageCircle,
   MoreHorizontal,
+  Send,
   Share2,
   Trash2,
 } from "lucide-react";
@@ -17,7 +18,11 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { HlsVideoPlayer } from "@/components/feed/HlsVideoPlayer";
-import { type PostOut } from "@/lib/api-client";
+import { Modal } from "@/components/ui/Modal";
+import { useToast } from "@/components/ui/Toast";
+import { apiFetch, type PostOut } from "@/lib/api-client";
+import { useAuth } from "@/lib/auth-store";
+import type { ConversationItem } from "@/lib/messaging-api";
 import { formatRelativeTime } from "@/lib/social-helpers";
 import { cn } from "@/lib/utils";
 
@@ -50,9 +55,13 @@ export function PostCard({
   onReport,
   onWatchReport,
 }: PostCardProps) {
+  const { user } = useAuth();
+  const { pushToast } = useToast();
   const [slideIdx, setSlideIdx] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [shareDmOpen, setShareDmOpen] = useState(false);
+  const [shareConvs, setShareConvs] = useState<ConversationItem[]>([]);
   const mediaList = post.media;
   const currentMedia = mediaList[slideIdx];
   const isVideoSlide = currentMedia?.media_kind === "VIDEO" || post.post_type === "VIDEO";
@@ -201,6 +210,20 @@ export function PostCard({
                 >
                   <Copy className="h-3.5 w-3.5" /> Sao chép liên kết
                 </button>
+                {user && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setMenuOpen(false);
+                      setShareDmOpen(true);
+                      const res = await apiFetch<ConversationItem[]>("/conversations");
+                      if (res.success && res.data) setShareConvs(res.data);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left hover:bg-surface"
+                  >
+                    <Send className="h-3.5 w-3.5 text-brand-pulse" /> Gửi vào Tin nhắn
+                  </button>
+                )}
                 {isOwner && onDelete && (
                   <button
                     type="button"
@@ -316,6 +339,54 @@ export function PostCard({
           </button>
         </div>
       </div>
+
+      <Modal
+        open={shareDmOpen}
+        onClose={() => setShareDmOpen(false)}
+        title="Gửi bài viết vào Tin nhắn"
+      >
+        <div className="space-y-2 max-h-64 overflow-y-auto">
+          {shareConvs.length === 0 ? (
+            <p className="text-xs text-ink-secondary py-4 text-center">
+              Chưa có cuộc trò chuyện nào.
+            </p>
+          ) : (
+            shareConvs.map((c) => {
+              const title =
+                c.conv_type === "GROUP"
+                  ? c.title || "Nhóm chat"
+                  : c.members.find((m) => m.user_id !== user?.id)?.display_name || "Hội thoại";
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={async () => {
+                    const res = await apiFetch(`/conversations/${c.id}/messages`, {
+                      method: "POST",
+                      body: JSON.stringify({
+                        client_msg_id: crypto.randomUUID(),
+                        message_type: "POST_SHARE",
+                        body: post.caption.slice(0, 140) || "Chia sẻ bài viết từ VYRO",
+                        shared_post_id: post.id,
+                      }),
+                    });
+                    setShareDmOpen(false);
+                    if (res.success) {
+                      pushToast(`Đã gửi bài viết tới ${title}.`, "success");
+                    } else {
+                      pushToast(res.error?.message || "Không thể chia sẻ bài viết.", "error");
+                    }
+                  }}
+                  className="w-full flex items-center justify-between rounded-xl border vyro-border bg-elevated/50 px-3 py-2 text-left text-xs hover:bg-white/10"
+                >
+                  <span className="font-semibold truncate">{title}</span>
+                  <span className="text-brand-pulse">Gửi</span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </Modal>
     </article>
   );
 }

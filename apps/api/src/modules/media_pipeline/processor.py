@@ -15,9 +15,12 @@ from modules.media_pipeline.cdn import CDNDeliveryService
 from modules.media_pipeline.image_service import process_image_variants
 from modules.media_pipeline.models import MediaAsset, MediaProcessingJob, MediaVariant
 from modules.media_pipeline.validation import (
+    ALLOWED_AUDIO_MIMES,
+    ALLOWED_DOCUMENT_MIMES,
     TERMINAL_REJECTED_STATES,
     compute_aspect_ratio,
     detect_magic_mime,
+    is_safe_document_filename,
     scan_file_for_malware,
     validate_media_transition,
 )
@@ -178,7 +181,12 @@ async def process_media_asset(session: AsyncSession, media_id: uuid.UUID) -> Non
         detected: str | None = None
         is_image_kind = row.media_kind in ("IMAGE", "AVATAR", "COVER")
         if row.media_kind == "DOCUMENT":
-            if header.lstrip().startswith((b"<", b"MZ", b"\x7fELF")):
+            head_clean = header.lstrip()
+            if (
+                not is_safe_document_filename(row.original_filename)
+                or row.declared_mime not in ALLOWED_DOCUMENT_MIMES
+                or head_clean.startswith((b"<", b"MZ", b"\x7fELF", b"#!"))
+            ):
                 await fail_and_cleanup(
                     "Tệp đính kèm không an toàn hoặc sai định dạng.",
                     terminal_status="REJECTED",
@@ -206,6 +214,52 @@ async def process_media_asset(session: AsyncSession, media_id: uuid.UUID) -> Non
             row.processed_size_bytes = doc_size
             row.public_url = storage.build_public_cdn_url(doc_key) if is_public else None
             row.variants_json = {"kind": "document", "variants": ["original"]}
+        elif row.media_kind == "AUDIO":
+            detected = detect_magic_mime(header)
+            # Container WebM/MP4 dùng chung magic header cho audio và video
+            normalized_audio = (
+                "audio/webm"
+                if detected == "video/webm"
+                else "audio/mp4"
+                if detected == "video/mp4"
+                else detected
+            )
+            if normalized_audio not in ALLOWED_AUDIO_MIMES:
+                await fail_and_cleanup(
+                    "Tệp âm thanh không hợp lệ hoặc bị giả mạo định dạng.",
+                    terminal_status="REJECTED",
+                )
+                return
+            audio_mime = (
+                row.declared_mime if row.declared_mime in ALLOWED_AUDIO_MIMES else normalized_audio
+            )
+            row.detected_mime = normalized_audio
+            probe = probe_video_metadata(raw_path)
+            if isinstance(probe, dict):
+                dur_sec = float((probe.get("format") or {}).get("duration", 0) or 0)
+                if dur_sec > 0:
+                    row.duration_ms = int(dur_sec * 1000)
+            base_key = f"media/{row.owner_id}/{row.id}"
+            audio_key = f"{base_key}/{row.original_filename}"
+            storage.upload_file(
+                local_file=raw_path,
+                bucket=target_bucket,
+                object_key=audio_key,
+                content_type=audio_mime,
+                cache_control=cache_ctrl,
+            )
+            audio_size = raw_path.stat().st_size
+            await _upsert_variant(
+                session,
+                media_id=row.id,
+                variant_type="original",
+                storage_key=audio_key,
+                mime_type=audio_mime,
+                file_size=audio_size,
+            )
+            row.processed_size_bytes = audio_size
+            row.public_url = storage.build_public_cdn_url(audio_key) if is_public else None
+            row.variants_json = {"kind": "audio", "variants": ["original"]}
         else:
             detected = detect_magic_mime(header)
             if detected is None:

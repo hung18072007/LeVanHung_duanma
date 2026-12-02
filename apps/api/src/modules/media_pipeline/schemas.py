@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 
 class UploadInitRequest(BaseModel):
-    media_kind: str = Field(pattern="^(VIDEO|IMAGE|AVATAR|COVER|DOCUMENT)$")
+    media_kind: str = Field(pattern="^(VIDEO|IMAGE|AVATAR|COVER|DOCUMENT|AUDIO)$")
     filename: str = Field(min_length=1, max_length=255)
     declared_mime: str = Field(min_length=3, max_length=100)
     size_bytes: int = Field(gt=0)
