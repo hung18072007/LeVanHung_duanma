@@ -28,6 +28,10 @@ from modules.notifications.router import router as notifications_router
 from modules.recommendations.router import router as recommendations_router
 from modules.social_feed.router import router as feed_router
 from modules.studio.router import router as studio_router
+from modules.studio.video_editor_router import (
+    video_exports_router,
+    video_projects_router,
+)
 from modules.system_configs.router import router as system_router
 from modules.users_auth.router import auth_router, users_router
 
@@ -120,6 +124,8 @@ def create_app() -> FastAPI:
     app.include_router(users_router, prefix=settings.api_prefix)
     app.include_router(media_router, prefix=settings.api_prefix)
     app.include_router(studio_router, prefix=settings.api_prefix)
+    app.include_router(video_projects_router, prefix=settings.api_prefix)
+    app.include_router(video_exports_router, prefix=settings.api_prefix)
     app.include_router(feed_router, prefix=settings.api_prefix)
     app.include_router(recommendations_router, prefix=settings.api_prefix)
     app.include_router(messaging_router, prefix=settings.api_prefix)

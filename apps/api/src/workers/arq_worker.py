@@ -12,7 +12,7 @@ from core_shared.logging import configure_logging
 from core_shared.storage import StorageAdapter
 from modules.media_pipeline.models import MediaAsset, MediaVariant
 from modules.media_pipeline.processor import process_media_asset
-from modules.studio.renderer import render_studio_project
+from modules.studio.renderer import render_studio_project, run_video_export
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,17 @@ async def render_studio_project_job(ctx: dict[str, Any], project_id_str: str) ->
     try:
         async with factory() as session:
             await render_studio_project(session, uuid.UUID(project_id_str))
+        return "done"
+    finally:
+        await engine.dispose()
+
+
+async def render_video_export_job(ctx: dict[str, Any], export_id_str: str) -> str:
+    """Task ARQ xuất VideoExport (Prompt 08) sang MP4 H.264/AAC qua FFmpeg."""
+    engine, factory = create_engine_and_sessionmaker()
+    try:
+        async with factory() as session:
+            await run_video_export(session, uuid.UUID(export_id_str))
         return "done"
     finally:
         await engine.dispose()
@@ -122,6 +133,7 @@ class MediaWorkerSettings:
         ping_worker,
         process_media_job,
         render_studio_project_job,
+        render_video_export_job,
         cleanup_expired_uploads_job,
         delete_media_objects_job,
     ]

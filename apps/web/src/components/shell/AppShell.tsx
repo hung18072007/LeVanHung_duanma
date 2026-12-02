@@ -48,7 +48,7 @@ const DESKTOP_NAV = [
   { id: "feed", label: "Trang chủ", href: "/feed", icon: Home },
   { id: "explore", label: "Khám phá", href: "/explore", icon: Compass },
   { id: "search", label: "Tìm kiếm", href: "/search", icon: Search },
-  { id: "studio", label: "Video Studio", href: "/studio/video", icon: Clapperboard },
+  { id: "studio", label: "Video Studio", href: "/studio/video-editor", icon: Clapperboard },
   { id: "ai", label: "AI Assistant", href: "/ai/studio", icon: Sparkles },
   { id: "creator", label: "Creator Hub", href: "/creator", icon: BadgeDollarSign },
   { id: "messages", label: "Tin nhắn", href: "/messages", icon: MessageCircle },

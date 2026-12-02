@@ -41,7 +41,7 @@ const ECOSYSTEM_MODULES = [
     icon: Clapperboard,
     title: "Video & Photo Studio Đa lớp",
     desc: "Timeline nhiều track, cắt ghép tốc độ 0.5x–2x, thêm nhạc, văn bản và xuất bản tức thì.",
-    href: "/studio/video",
+    href: "/studio/video-editor",
     badge: "Creative Studio",
   },
   {

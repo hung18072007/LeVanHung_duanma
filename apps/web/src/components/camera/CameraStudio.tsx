@@ -592,6 +592,18 @@ function CameraStudioInner() {
     router.push("/create");
   };
 
+  const handleOpenInVideoEditor = () => {
+    if (!previewItem || !uploadResult || uploadResult.status !== "READY") return;
+    stopAllHardware();
+    setCreateHandoff({
+      mediaId: uploadResult.mediaId,
+      kind: previewItem.kind,
+      name: previewItem.filename,
+      previewUrl: uploadResult.publicUrl || uploadResult.previewUrl || previewItem.objectUrl,
+    });
+    router.push("/studio/video-editor");
+  };
+
   const closePreviewToCamera = () => {
     setPreviewItem(null);
     setUploadProgress(null);
@@ -762,6 +774,7 @@ function CameraStudioInner() {
         onConfirmUpload={() => void handleConfirmUpload()}
         onCancelUpload={() => void handleCancelUpload()}
         onContinueToCreate={handleContinueToCreate}
+        onOpenInVideoEditor={handleOpenInVideoEditor}
       />
     </div>
   );

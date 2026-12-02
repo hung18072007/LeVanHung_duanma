@@ -3,6 +3,7 @@
 import {
   ArrowRight,
   CheckCircle2,
+  Clapperboard,
   Download,
   RotateCcw,
   Save,
@@ -29,6 +30,7 @@ export interface MediaPreviewModalProps {
   onConfirmUpload: () => void;
   onCancelUpload: () => void;
   onContinueToCreate: () => void;
+  onOpenInVideoEditor?: () => void;
 }
 
 export function MediaPreviewModal({
@@ -44,6 +46,7 @@ export function MediaPreviewModal({
   onConfirmUpload,
   onCancelUpload,
   onContinueToCreate,
+  onOpenInVideoEditor,
 }: MediaPreviewModalProps) {
   if (!item) return null;
 
@@ -165,9 +168,16 @@ export function MediaPreviewModal({
               Hủy tải lên
             </Button>
           ) : isReady ? (
-            <Button size="sm" onClick={onContinueToCreate}>
-              Đăng bài trên Create Post <ArrowRight className="h-4 w-4" />
-            </Button>
+            <>
+              {onOpenInVideoEditor && item.kind === "VIDEO" && (
+                <Button variant="secondary" size="sm" onClick={onOpenInVideoEditor}>
+                  <Clapperboard className="h-4 w-4 text-[#22D3EE]" /> Mở Video Editor
+                </Button>
+              )}
+              <Button size="sm" onClick={onContinueToCreate}>
+                Đăng bài trên Create Post <ArrowRight className="h-4 w-4" />
+              </Button>
+            </>
           ) : (
             <Button size="sm" onClick={onConfirmUpload}>
               <UploadCloud className="h-4 w-4" />

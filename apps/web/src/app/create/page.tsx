@@ -331,7 +331,7 @@ export default function CreatePostPage() {
                 <SlidersHorizontal className="h-4 w-4 text-brand-pulse" /> Sửa Ảnh
               </Button>
             </Link>
-            <Link href="/studio/video">
+            <Link href="/studio/video-editor">
               <Button variant="secondary" size="sm">
                 <Clapperboard className="h-4 w-4 text-brand-indigo" /> Dựng Video
               </Button>
