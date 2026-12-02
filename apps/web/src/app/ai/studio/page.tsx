@@ -165,13 +165,22 @@ export default function AIStudioPage() {
               Mọi hành động thay đổi dữ liệu đều qua cổng xác nhận Human-in-the-Loop (HITL).
             </p>
           </div>
-          <Link
-            href="/ai/chat"
-            className="rounded-xl border vyro-border bg-surface px-4 py-2 text-xs font-medium text-ink-primary hover:border-brand-pulse/60 flex items-center gap-1.5"
-          >
-            <Bot className="h-4 w-4 text-brand-pulse" />
-            Mở AI Chatbot RAG
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/ai"
+              className="rounded-xl border vyro-border bg-surface px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-brand-pulse/60 flex items-center gap-1.5"
+            >
+              <Bot className="h-4 w-4 text-brand-pulse" />
+              AI Chatbot RAG
+            </Link>
+            <Link
+              href="/ai/creator"
+              className="rounded-xl border vyro-border bg-surface px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-brand-indigo/60 flex items-center gap-1.5"
+            >
+              <Sparkles className="h-4 w-4 text-brand-indigo" />
+              Creator Studio (7 Công cụ)
+            </Link>
+          </div>
         </header>
 
         <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

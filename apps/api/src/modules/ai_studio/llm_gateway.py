@@ -1,8 +1,17 @@
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-
-import httpx
+from typing import Any
 
 from core_shared.config import get_settings
+from core_shared.exceptions import ValidationAppError
+from modules.ai_studio.providers import (
+    MODEL_BY_ID,
+    PROVIDER_ADAPTERS,
+    MultimodalPart,
+    ProviderError,
+    ProviderGenerateRequest,
+    resolve_default_provider_and_model,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,10 +22,28 @@ class LLMResult:
     tokens_in: int
     tokens_out: int
     cost_usd: float
+    latency_ms: int = 0
 
 
 class LLMGateway:
-    """Lớp trừu tượng LLM Provider (Gemini / OpenAI / Local Heuristic Fallback)."""
+    """Lớp điều phối thống nhất tới Gemini / OpenAI / Anthropic / Ollama / VYRO Local."""
+
+    def resolve_validated_model(self, requested_model: str | None) -> tuple[str, str]:
+        if not requested_model or requested_model == "default":
+            return resolve_default_provider_and_model()
+        spec = MODEL_BY_ID.get(requested_model)
+        if spec is None:
+            raise ValidationAppError(
+                code="MODEL_NOT_ALLOWED",
+                message=f"Model '{requested_model}' không nằm trong danh sách cho phép.",
+            )
+        adapter = PROVIDER_ADAPTERS[spec.provider]
+        if not adapter.is_configured():
+            raise ValidationAppError(
+                code="PROVIDER_UNCONFIGURED",
+                message=f"Provider '{spec.provider}' chưa được cấu hình API key trên máy chủ.",
+            )
+        return spec.provider, spec.id
 
     async def generate(
         self,
@@ -25,89 +52,73 @@ class LLMGateway:
         user_prompt: str,
         history: list[tuple[str, str]] | None = None,
         fallback_text: str,
+        requested_model: str | None = None,
+        image_parts: list[MultimodalPart] | None = None,
+        raise_on_provider_error: bool = False,
     ) -> LLMResult:
         settings = get_settings()
-        est_in = max(1, (len(system_prompt) + len(user_prompt)) // 4)
-
-        if settings.llm_provider == "gemini" and settings.gemini_api_key:
-            try:
-                contents = [
-                    {"role": "user" if r == "USER" else "model", "parts": [{"text": txt}]}
-                    for r, txt in (history or [])
-                ]
-                contents.append({"role": "user", "parts": [{"text": user_prompt}]})
-                url = (
-                    f"https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"{settings.llm_default_model}:generateContent?key={settings.gemini_api_key}"
-                )
-                async with httpx.AsyncClient(timeout=20.0) as client:
-                    res = await client.post(
-                        url,
-                        json={
-                            "systemInstruction": {"parts": [{"text": system_prompt}]},
-                            "contents": contents,
-                            "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.6},
-                        },
-                    )
-                if res.status_code == 200:
-                    data = res.json()
-                    cand = data["candidates"][0]["content"]["parts"][0]["text"]
-                    usage = data.get("usageMetadata", {})
-                    t_in = int(usage.get("promptTokenCount", est_in))
-                    t_out = int(usage.get("candidatesTokenCount", max(1, len(cand) // 4)))
-                    return LLMResult(
-                        text=cand,
-                        provider="gemini",
-                        model=settings.llm_default_model,
-                        tokens_in=t_in,
-                        tokens_out=t_out,
-                        cost_usd=round((t_in * 0.0000001) + (t_out * 0.0000004), 6),
-                    )
-            except Exception:
-                pass
-
-        if settings.llm_provider == "openai" and settings.openai_api_key:
-            try:
-                msgs = [{"role": "system", "content": system_prompt}]
-                for r, txt in history or []:
-                    msgs.append({"role": "user" if r == "USER" else "assistant", "content": txt})
-                msgs.append({"role": "user", "content": user_prompt})
-                async with httpx.AsyncClient(timeout=20.0) as client:
-                    res = await client.post(
-                        "https://api.openai.com/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {settings.openai_api_key}"},
-                        json={
-                            "model": "gpt-4o-mini",
-                            "messages": msgs,
-                            "max_tokens": 1024,
-                        },
-                    )
-                if res.status_code == 200:
-                    data = res.json()
-                    text = data["choices"][0]["message"]["content"]
-                    usage = data.get("usage", {})
-                    t_in = int(usage.get("prompt_tokens", est_in))
-                    t_out = int(usage.get("completion_tokens", max(1, len(text) // 4)))
-                    return LLMResult(
-                        text=text,
-                        provider="openai",
-                        model="gpt-4o-mini",
-                        tokens_in=t_in,
-                        tokens_out=t_out,
-                        cost_usd=round((t_in * 0.00000015) + (t_out * 0.0000006), 6),
-                    )
-            except Exception:
-                pass
-
-        t_out = max(1, len(fallback_text) // 4)
-        return LLMResult(
-            text=fallback_text,
-            provider="vyro_local",
-            model="vyro-heuristic-v1",
-            tokens_in=est_in,
-            tokens_out=t_out,
-            cost_usd=0.0,
+        provider, model = self.resolve_validated_model(requested_model)
+        adapter = PROVIDER_ADAPTERS[provider]
+        req = ProviderGenerateRequest(
+            model=model,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            history=history or [],
+            max_tokens=settings.ai_max_output_tokens,
+            timeout_seconds=settings.ai_request_timeout,
+            fallback_text=fallback_text,
+            image_parts=image_parts,
         )
+        try:
+            res = await adapter.generate(req)
+            return LLMResult(
+                text=res.text,
+                provider=res.provider,
+                model=res.model,
+                tokens_in=res.tokens_in,
+                tokens_out=res.tokens_out,
+                cost_usd=res.cost_usd,
+                latency_ms=res.latency_ms,
+            )
+        except ProviderError:
+            if raise_on_provider_error:
+                raise
+            local_res = await PROVIDER_ADAPTERS["vyro_local"].generate(req)
+            return LLMResult(
+                text=local_res.text,
+                provider="vyro_local",
+                model="vyro-assistant-v1",
+                tokens_in=local_res.tokens_in,
+                tokens_out=local_res.tokens_out,
+                cost_usd=0.0,
+                latency_ms=local_res.latency_ms,
+            )
+
+    async def stream(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        history: list[tuple[str, str]] | None = None,
+        fallback_text: str,
+        requested_model: str | None = None,
+        image_parts: list[MultimodalPart] | None = None,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        settings = get_settings()
+        provider, model = self.resolve_validated_model(requested_model)
+        adapter = PROVIDER_ADAPTERS[provider]
+        req = ProviderGenerateRequest(
+            model=model,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            history=history or [],
+            max_tokens=settings.ai_max_output_tokens,
+            timeout_seconds=settings.ai_request_timeout,
+            fallback_text=fallback_text,
+            image_parts=image_parts,
+        )
+        async for chunk in adapter.stream(req):
+            yield chunk
 
 
 llm_gateway = LLMGateway()

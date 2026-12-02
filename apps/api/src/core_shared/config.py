@@ -79,12 +79,24 @@ class Settings(BaseSettings):
     smtp_from: str = "no-reply@vyro.social"
     smtp_use_tls: bool = True
 
-    # AI / LLM Provider Abstraction
-    llm_provider: Literal["rule_local", "gemini", "openai"] = "rule_local"
-    llm_default_model: str = "gemini-2.0-flash"
+    # AI / LLM Provider Abstraction (Prompt 09)
+    llm_provider: Literal["rule_local", "vyro_local", "gemini", "openai", "anthropic", "ollama"] = (
+        "vyro_local"
+    )
+    llm_default_model: str = "vyro-assistant-v1"
+    ai_default_provider: str = ""
+    ai_default_model: str = ""
+    ai_max_output_tokens: int = 1200
+    ai_request_timeout: float = 30.0
+    ai_max_concurrent_requests: int = 3
+    ai_daily_request_limit: int = 50
+    ai_daily_user_limit: int = 50
+    ai_monthly_budget_limit: float = 100.0
     gemini_api_key: str = ""
     openai_api_key: str = ""
-    ai_daily_request_limit: int = 50
+    anthropic_api_key: str = ""
+    ollama_base_url: str = ""
+    ollama_model: str = "llama3.1"
 
 
 @lru_cache

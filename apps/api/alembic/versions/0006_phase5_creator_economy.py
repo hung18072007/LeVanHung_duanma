@@ -58,7 +58,9 @@ def upgrade() -> None:
         sa.Column("note", sa.String(length=300), nullable=False),
         sa.Column("idempotency_key", sa.String(length=120), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["wallet_user_id"], ["creator_wallets.user_id"], ondelete="RESTRICT"),
+        sa.ForeignKeyConstraint(
+            ["wallet_user_id"], ["creator_wallets.user_id"], ondelete="RESTRICT"
+        ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("idempotency_key"),
     )

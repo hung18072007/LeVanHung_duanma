@@ -58,7 +58,9 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["thread_id"], ["ai_threads.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index("idx_ai_messages_thread", "ai_messages", ["thread_id", "created_at"], unique=False)
+    op.create_index(
+        "idx_ai_messages_thread", "ai_messages", ["thread_id", "created_at"], unique=False
+    )
 
     op.create_table(
         "ai_pending_actions",
@@ -109,7 +111,9 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index("idx_ai_usage_user_day", "ai_usage_logs", ["user_id", "created_at"], unique=False)
+    op.create_index(
+        "idx_ai_usage_user_day", "ai_usage_logs", ["user_id", "created_at"], unique=False
+    )
 
     # Seed tri thức hướng dẫn sử dụng VYRO cho Support RAG
     docs_table = sa.table(

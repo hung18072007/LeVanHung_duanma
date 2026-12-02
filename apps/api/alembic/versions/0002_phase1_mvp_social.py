@@ -65,7 +65,9 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("user_id"),
     )
-    op.create_index("idx_profiles_followers_desc", "user_profiles", ["followers_count"], unique=False)
+    op.create_index(
+        "idx_profiles_followers_desc", "user_profiles", ["followers_count"], unique=False
+    )
 
     op.create_table(
         "user_privacy_settings",
@@ -127,7 +129,9 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("token_hash"),
     )
-    op.create_index("idx_verif_user_purpose", "verification_tokens", ["user_id", "purpose"], unique=False)
+    op.create_index(
+        "idx_verif_user_purpose", "verification_tokens", ["user_id", "purpose"], unique=False
+    )
 
     op.create_table(
         "user_follows",
@@ -140,8 +144,18 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["following_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("follower_id", "following_id"),
     )
-    op.create_index("idx_follows_following", "user_follows", ["following_id", "status", "created_at"], unique=False)
-    op.create_index("idx_follows_follower", "user_follows", ["follower_id", "status", "created_at"], unique=False)
+    op.create_index(
+        "idx_follows_following",
+        "user_follows",
+        ["following_id", "status", "created_at"],
+        unique=False,
+    )
+    op.create_index(
+        "idx_follows_follower",
+        "user_follows",
+        ["follower_id", "status", "created_at"],
+        unique=False,
+    )
 
     op.create_table(
         "user_blocks",
@@ -186,7 +200,9 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["owner_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index("idx_media_owner_status", "media_assets", ["owner_id", "status", "created_at"], unique=False)
+    op.create_index(
+        "idx_media_owner_status", "media_assets", ["owner_id", "status", "created_at"], unique=False
+    )
     op.create_index("idx_media_sha256", "media_assets", ["sha256_hash"], unique=False)
     op.create_index("idx_media_cleanup", "media_assets", ["status", "expires_at"], unique=False)
 
@@ -225,7 +241,9 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["author_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index("idx_posts_author_published", "posts", ["author_id", "published_at"], unique=False)
+    op.create_index(
+        "idx_posts_author_published", "posts", ["author_id", "published_at"], unique=False
+    )
     op.create_index(
         "idx_posts_feed_score",
         "posts",
@@ -292,7 +310,9 @@ def upgrade() -> None:
         ["post_id", "is_pinned", "likes_count", "created_at"],
         unique=False,
     )
-    op.create_index("idx_comments_parent", "comments", ["parent_comment_id", "created_at"], unique=False)
+    op.create_index(
+        "idx_comments_parent", "comments", ["parent_comment_id", "created_at"], unique=False
+    )
 
     op.create_table(
         "comment_likes",
@@ -325,7 +345,9 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["post_id"], ["posts.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("post_id", "hashtag_id"),
     )
-    op.create_index("idx_post_hashtags_tag", "post_hashtags", ["hashtag_id", "post_id"], unique=False)
+    op.create_index(
+        "idx_post_hashtags_tag", "post_hashtags", ["hashtag_id", "post_id"], unique=False
+    )
 
     op.create_table(
         "watch_events",
@@ -342,7 +364,9 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="SET NULL"),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index("idx_watch_user_history", "watch_events", ["user_id", "watched_at"], unique=False)
+    op.create_index(
+        "idx_watch_user_history", "watch_events", ["user_id", "watched_at"], unique=False
+    )
     op.create_index("idx_watch_post_time", "watch_events", ["post_id", "watched_at"], unique=False)
 
     # 4. admin_panel
@@ -366,10 +390,14 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index("idx_reports_queue", "content_reports", ["status", "created_at"], unique=False)
-    op.create_index("idx_reports_target", "content_reports", ["target_type", "target_id"], unique=False)
+    op.create_index(
+        "idx_reports_target", "content_reports", ["target_type", "target_id"], unique=False
+    )
 
     if is_pg:
-        op.execute("CREATE INDEX idx_users_username_trgm ON users USING gin (username gin_trgm_ops)")
+        op.execute(
+            "CREATE INDEX idx_users_username_trgm ON users USING gin (username gin_trgm_ops)"
+        )
         op.execute(
             "CREATE INDEX idx_profiles_display_name_trgm ON user_profiles "
             "USING gin (display_name gin_trgm_ops)"

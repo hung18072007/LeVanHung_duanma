@@ -29,6 +29,7 @@ import {
 } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-store";
 import { moveArrayItem } from "@/lib/social-helpers";
+import { consumeCreatorTextHandoff } from "@/lib/ai-api";
 import { consumeCreateHandoff } from "@/lib/studio-drafts";
 
 export default function CreatePostPage() {
@@ -52,6 +53,18 @@ export default function CreatePostPage() {
 
   useEffect(() => {
     void fetchPublicMediaLimits().then(setLimits);
+    const textHandoff = consumeCreatorTextHandoff();
+    if (textHandoff) {
+      const parts: string[] = [];
+      if (textHandoff.caption?.trim()) parts.push(textHandoff.caption.trim());
+      if (textHandoff.hashtags && textHandoff.hashtags.length > 0) {
+        parts.push(textHandoff.hashtags.join(" "));
+      }
+      if (parts.length > 0) {
+        setCaption(parts.join("\n\n"));
+        setPostType("TEXT");
+      }
+    }
     const handoff = consumeCreateHandoff();
     if (handoff?.mediaId) {
       setPostType(handoff.kind);

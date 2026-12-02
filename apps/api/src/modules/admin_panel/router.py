@@ -585,6 +585,162 @@ async def admin_update_ai_config(
     return ApiResponse.ok(await _build_ai_overview(session))
 
 
+@router.get("/ai/usage", response_model=ApiResponse[dict[str, object]])
+async def admin_ai_usage(
+    days: int = Query(default=30, ge=1, le=90),
+    _: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[dict[str, object]]:
+    from datetime import timedelta
+    from typing import Any
+
+    from modules.ai_studio.models import AIUsageLog
+
+    now = datetime.now(UTC)
+    since_window = now - timedelta(days=days)
+    since_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    since_7d = now - timedelta(days=7)
+
+    rows = (
+        (await session.execute(select(AIUsageLog).where(AIUsageLog.created_at >= since_window)))
+        .scalars()
+        .all()
+    )
+
+    daily_map: dict[str, dict[str, Any]] = {}
+    by_provider: dict[str, dict[str, Any]] = {}
+    by_model: dict[str, dict[str, Any]] = {}
+    latencies: list[int] = []
+    failed_count = 0
+    today_requests = 0
+    seven_d_requests = 0
+    total_tokens = 0
+    total_cost_usd = 0.0
+
+    for row in rows:
+        created = _ensure_utc(row.created_at)
+        day_key = created.strftime("%Y-%m-%d")
+        day_bucket = daily_map.setdefault(
+            day_key,
+            {"date": day_key, "requests": 0, "tokens": 0, "cost_usd": 0.0, "errors": 0},
+        )
+        day_bucket["requests"] = int(day_bucket["requests"]) + 1
+        tokens = row.tokens_in + row.tokens_out
+        cost = float(row.estimated_cost_usd)
+        day_bucket["tokens"] = int(day_bucket["tokens"]) + tokens
+        day_bucket["cost_usd"] = round(float(day_bucket["cost_usd"]) + cost, 6)
+        if row.status != "SUCCESS":
+            day_bucket["errors"] = int(day_bucket["errors"]) + 1
+            failed_count += 1
+        if created >= since_today:
+            today_requests += 1
+        if created >= since_7d:
+            seven_d_requests += 1
+        if row.latency_ms and row.latency_ms > 0:
+            latencies.append(row.latency_ms)
+
+        total_tokens += tokens
+        total_cost_usd += cost
+
+        prov_bucket = by_provider.setdefault(
+            row.provider,
+            {"provider": row.provider, "requests": 0, "tokens": 0, "cost_usd": 0.0, "errors": 0},
+        )
+        prov_bucket["requests"] = int(prov_bucket["requests"]) + 1
+        prov_bucket["tokens"] = int(prov_bucket["tokens"]) + tokens
+        prov_bucket["cost_usd"] = round(float(prov_bucket["cost_usd"]) + cost, 6)
+        if row.status != "SUCCESS":
+            prov_bucket["errors"] = int(prov_bucket["errors"]) + 1
+
+        mod_bucket = by_model.setdefault(
+            row.model,
+            {
+                "model": row.model,
+                "provider": row.provider,
+                "requests": 0,
+                "tokens": 0,
+                "cost_usd": 0.0,
+            },
+        )
+        mod_bucket["requests"] = int(mod_bucket["requests"]) + 1
+        mod_bucket["tokens"] = int(mod_bucket["tokens"]) + tokens
+        mod_bucket["cost_usd"] = round(float(mod_bucket["cost_usd"]) + cost, 6)
+
+    total_req = len(rows)
+    avg_latency_ms = int(sum(latencies) / len(latencies)) if latencies else 0
+    error_rate = round((failed_count / total_req) * 100, 2) if total_req else 0.0
+
+    return ApiResponse.ok(
+        {
+            "window_days": days,
+            "today_requests": today_requests,
+            "requests_7d": seven_d_requests,
+            "requests_total": total_req,
+            "total_tokens": total_tokens,
+            "estimated_cost_usd": round(total_cost_usd, 6),
+            "error_count": failed_count,
+            "error_rate_pct": error_rate,
+            "avg_latency_ms": avg_latency_ms,
+            "daily_series": sorted(daily_map.values(), key=lambda x: str(x["date"])),
+            "by_provider": list(by_provider.values()),
+            "by_model": list(by_model.values()),
+        }
+    )
+
+
+@router.get("/ai/providers", response_model=ApiResponse[dict[str, object]])
+async def admin_ai_providers(
+    _: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+) -> ApiResponse[dict[str, object]]:
+    from modules.ai_studio.providers import (
+        PROVIDER_ADAPTERS,
+        list_allowed_models,
+        resolve_default_provider_and_model,
+    )
+
+    default_provider, default_model = resolve_default_provider_and_model()
+    providers = [
+        {
+            "id": pid,
+            "configured": adapter.is_configured(),
+            "is_default": pid == default_provider,
+        }
+        for pid, adapter in PROVIDER_ADAPTERS.items()
+    ]
+    return ApiResponse.ok(
+        {
+            "default_provider": default_provider,
+            "default_model": default_model,
+            "providers": providers,
+            "models": list_allowed_models(),
+        }
+    )
+
+
+@router.get("/ai/health", response_model=ApiResponse[dict[str, object]])
+async def admin_ai_health(
+    _: AuthenticatedUser = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+) -> ApiResponse[dict[str, object]]:
+    from modules.ai_studio.providers import PROVIDER_ADAPTERS, resolve_default_provider_and_model
+
+    checks: list[dict[str, object]] = []
+    for adapter in PROVIDER_ADAPTERS.values():
+        checks.append(await adapter.health_check())
+    default_provider, default_model = resolve_default_provider_and_model()
+    return ApiResponse.ok(
+        {
+            "status": (
+                "HEALTHY"
+                if any(bool(c.get("healthy")) or c.get("status") == "HEALTHY" for c in checks)
+                else "DEGRADED"
+            ),
+            "default_provider": default_provider,
+            "default_model": default_model,
+            "providers": checks,
+        }
+    )
+
+
 def _ensure_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
 

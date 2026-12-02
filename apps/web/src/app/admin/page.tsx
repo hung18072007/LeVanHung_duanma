@@ -63,6 +63,44 @@ interface AdminAIOverview {
   by_agent: Record<string, number>;
 }
 
+interface AdminAIUsageStats {
+  today_requests: number;
+  requests_7d: number;
+  requests_total: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  error_count: number;
+  error_rate_pct: number;
+  avg_latency_ms: number;
+  by_provider: {
+    provider: string;
+    requests: number;
+    tokens: number;
+    cost_usd: number;
+    errors: number;
+  }[];
+  by_model: {
+    model: string;
+    provider: string;
+    requests: number;
+    tokens: number;
+    cost_usd: number;
+  }[];
+}
+
+interface AdminAIHealth {
+  status: string;
+  default_provider: string;
+  default_model: string;
+  providers: {
+    provider: string;
+    configured: boolean;
+    status: string;
+    mode?: string;
+    reason?: string;
+  }[];
+}
+
 interface AdminStorageSummary {
   total_assets: number;
   total_bytes: number;
@@ -86,6 +124,8 @@ export default function AdminDashboardPage() {
   );
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [aiOverview, setAiOverview] = useState<AdminAIOverview | null>(null);
+  const [aiUsageStats, setAiUsageStats] = useState<AdminAIUsageStats | null>(null);
+  const [aiHealth, setAiHealth] = useState<AdminAIHealth | null>(null);
   const [storageSummary, setStorageSummary] = useState<AdminStorageSummary | null>(null);
   const [payouts, setPayouts] = useState<AdminPayoutItem[]>([]);
   const [reports, setReports] = useState<ReportItem[]>([]);
@@ -95,12 +135,14 @@ export default function AdminDashboardPage() {
 
   const loadAdminData = useCallback(async () => {
     setError(null);
-    const [ov, rep, cfg, aud, aiOv, stSum, payRes] = await Promise.all([
+    const [ov, rep, cfg, aud, aiOv, aiUsage, aiHp, stSum, payRes] = await Promise.all([
       apiFetch<AdminOverview>("/admin/stats/overview"),
       apiFetch<ReportItem[]>("/admin/reports?status=OPEN"),
       apiFetch<ConfigItem[]>("/admin/configs"),
       apiFetch<AuditItem[]>("/admin/audit-logs?limit=20"),
       apiFetch<AdminAIOverview>("/admin/ai/overview"),
+      apiFetch<AdminAIUsageStats>("/admin/ai/usage?days=30"),
+      apiFetch<AdminAIHealth>("/admin/ai/health"),
       apiFetch<AdminStorageSummary>("/admin/storage/summary"),
       apiFetch<AdminPayoutItem[]>("/admin/payouts?status=PENDING"),
     ]);
@@ -110,6 +152,8 @@ export default function AdminDashboardPage() {
     }
     setOverview(ov.data);
     setAiOverview(aiOv.data ?? null);
+    setAiUsageStats(aiUsage.data ?? null);
+    setAiHealth(aiHp.data ?? null);
     setStorageSummary(stSum.data ?? null);
     setPayouts(payRes.data ?? []);
     setReports(rep.data ?? []);
@@ -219,30 +263,90 @@ export default function AdminDashboardPage() {
             />
 
             {activeTab === "ai_storage" && aiOverview && (
-              <section className="rounded-3xl border vyro-border bg-surface p-5 flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <h2 className="font-display text-base font-semibold flex items-center gap-2">
-                    <Bot className="h-4 w-4 text-brand-pulse" />
-                    AI Studio Usage &amp; Kill-Switch
-                    <Badge variant={aiOverview.ai_enabled ? "success" : "coral"}>
-                      {aiOverview.ai_enabled ? "ACTIVE" : "DISABLED"}
-                    </Badge>
-                  </h2>
-                  <p className="text-xs text-ink-secondary font-mono">
-                    24h: {aiOverview.total_requests_24h} req • {aiOverview.total_tokens_24h} tokens •
-                    Limit {aiOverview.daily_request_limit}/ngày • HITL chờ:{" "}
-                    {aiOverview.pending_actions_count}
-                  </p>
-                </div>
-                <Button
-                  size="sm"
-                  variant={aiOverview.ai_enabled ? "danger" : "primary"}
-                  onClick={() => void toggleAIKillSwitch()}
-                >
-                  <Power className="h-3.5 w-3.5" />
-                  {aiOverview.ai_enabled ? "Tạm tắt AI (Kill-Switch)" : "Bật lại AI"}
-                </Button>
-              </section>
+              <div className="space-y-4">
+                <section className="rounded-3xl border vyro-border bg-surface p-5 flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <h2 className="font-display text-base font-semibold flex items-center gap-2">
+                      <Bot className="h-4 w-4 text-brand-pulse" />
+                      AI Studio Usage &amp; Kill-Switch
+                      <Badge variant={aiOverview.ai_enabled ? "success" : "coral"}>
+                        {aiOverview.ai_enabled ? "ACTIVE" : "DISABLED"}
+                      </Badge>
+                    </h2>
+                    <p className="text-xs text-ink-secondary font-mono">
+                      24h: {aiOverview.total_requests_24h} req • {aiOverview.total_tokens_24h}{" "}
+                      tokens • Limit {aiOverview.daily_request_limit}/ngày • HITL chờ:{" "}
+                      {aiOverview.pending_actions_count}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant={aiOverview.ai_enabled ? "danger" : "primary"}
+                    onClick={() => void toggleAIKillSwitch()}
+                  >
+                    <Power className="h-3.5 w-3.5" />
+                    {aiOverview.ai_enabled ? "Tạm tắt AI (Kill-Switch)" : "Bật lại AI"}
+                  </Button>
+                </section>
+
+                {aiUsageStats && (
+                  <section className="rounded-3xl border vyro-border bg-surface p-5 space-y-4">
+                    <div className="grid gap-3 sm:grid-cols-4 text-xs">
+                      <div className="rounded-2xl border vyro-border bg-elevated p-3">
+                        <p className="text-ink-secondary">7 ngày / 30 ngày</p>
+                        <p className="mt-1 font-mono text-base font-bold">
+                          {aiUsageStats.requests_7d} / {aiUsageStats.requests_total} req
+                        </p>
+                      </div>
+                      <div className="rounded-2xl border vyro-border bg-elevated p-3">
+                        <p className="text-ink-secondary">Tổng Tokens (30d)</p>
+                        <p className="mt-1 font-mono text-base font-bold">
+                          {aiUsageStats.total_tokens.toLocaleString("vi-VN")}
+                        </p>
+                      </div>
+                      <div className="rounded-2xl border vyro-border bg-elevated p-3">
+                        <p className="text-ink-secondary">Độ trễ TB / Tỷ lệ lỗi</p>
+                        <p className="mt-1 font-mono text-base font-bold">
+                          {aiUsageStats.avg_latency_ms}ms • {aiUsageStats.error_rate_pct}%
+                        </p>
+                      </div>
+                      <div className="rounded-2xl border vyro-border bg-elevated p-3">
+                        <p className="text-ink-secondary">Chi phí ước tính (30d)</p>
+                        <p className="mt-1 font-mono text-base font-bold">
+                          ${aiUsageStats.estimated_cost_usd.toFixed(4)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {aiHealth && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-semibold text-ink-secondary">
+                          Sức khỏe AI Providers (Mặc định: {aiHealth.default_provider}/
+                          {aiHealth.default_model})
+                        </p>
+                        <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-5 text-xs">
+                          {aiHealth.providers.map((p) => (
+                            <div
+                              key={p.provider}
+                              className="rounded-xl border vyro-border bg-elevated p-2.5 space-y-1"
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="font-mono font-semibold">{p.provider}</span>
+                                <Badge variant={p.status === "HEALTHY" ? "success" : "default"}>
+                                  {p.status}
+                                </Badge>
+                              </div>
+                              <p className="text-[11px] text-ink-secondary">
+                                {p.configured ? "Đã cấu hình" : p.reason || "Chưa có key"}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </section>
+                )}
+              </div>
             )}
 
             {activeTab === "ai_storage" && storageSummary && (

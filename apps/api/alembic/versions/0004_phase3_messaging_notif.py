@@ -54,7 +54,10 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("conversation_id", "user_id"),
     )
     op.create_index(
-        "idx_conv_members_user", "conversation_members", ["user_id", "conversation_id"], unique=False
+        "idx_conv_members_user",
+        "conversation_members",
+        ["user_id", "conversation_id"],
+        unique=False,
     )
 
     op.create_table(
