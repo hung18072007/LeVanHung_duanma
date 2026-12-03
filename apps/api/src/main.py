@@ -35,6 +35,7 @@ from modules.studio.video_editor_router import (
     video_projects_router,
 )
 from modules.system_configs.router import router as system_router
+from modules.trust_safety.router import safety_router, safety_users_router
 from modules.users_auth.router import auth_router, users_router
 
 logger = logging.getLogger(__name__)
@@ -123,7 +124,9 @@ def create_app() -> FastAPI:
     app.include_router(system_router, prefix=settings.api_prefix)
     app.include_router(auth_router, prefix=settings.api_prefix)
     app.include_router(users_media_router, prefix=settings.api_prefix)
+    app.include_router(safety_users_router, prefix=settings.api_prefix)
     app.include_router(users_router, prefix=settings.api_prefix)
+    app.include_router(safety_router, prefix=settings.api_prefix)
     app.include_router(media_router, prefix=settings.api_prefix)
     app.include_router(studio_router, prefix=settings.api_prefix)
     app.include_router(video_projects_router, prefix=settings.api_prefix)

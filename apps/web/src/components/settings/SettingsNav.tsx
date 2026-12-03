@@ -1,12 +1,13 @@
 "use client";
 
-import { Bell, KeyRound, Laptop, Shield, UserCheck } from "lucide-react";
+import { Bell, KeyRound, Laptop, Shield, ShieldCheck, UserCheck } from "lucide-react";
 import Link from "next/link";
 
 import { cn } from "@/lib/utils";
 
 const ITEMS = [
   { id: "privacy", label: "Quyền riêng tư", href: "/settings", icon: Shield },
+  { id: "safety", label: "An toàn & Chặn", href: "/settings/safety", icon: ShieldCheck },
   { id: "notifications", label: "Thông báo", href: "/settings/notifications", icon: Bell },
   { id: "profile", label: "Hồ sơ", href: "/settings/profile", icon: UserCheck },
   { id: "security", label: "Bảo mật & Mật khẩu", href: "/settings/security", icon: KeyRound },

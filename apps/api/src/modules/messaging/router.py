@@ -1,12 +1,11 @@
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core_shared.database import get_db_session
 from core_shared.schemas import ApiResponse
-from modules.admin_panel.models import ContentReport
 from modules.messaging.schemas import (
     AddConversationMembersRequest,
     ConversationOut,
@@ -25,6 +24,8 @@ from modules.messaging.schemas import (
     UpdateConversationRequest,
 )
 from modules.messaging.service import MessagingService
+from modules.trust_safety.schemas import CreateReportRequest
+from modules.trust_safety.service import TrustSafetyService
 from modules.users_auth.dependencies import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["Messaging"])
@@ -349,21 +350,22 @@ async def get_message_receipts(
 async def report_message(
     message_id: uuid.UUID,
     payload: ReportMessageRequest,
+    request: Request,
     current_user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[dict[str, str]]:
     svc = MessagingService(session)
     msg = await svc._get_message_or_404(message_id)
     await svc._require_active_member(msg.conversation_id, current_user.id)
-    report = ContentReport(
-        reporter_id=current_user.id,
-        source="USER_REPORT",
-        target_type="MESSAGE",
-        target_id=message_id,
-        reason_code=payload.reason_code,
-        description=payload.description,
-        status="OPEN",
+    cat = "SEXUAL_EXPLOITATION" if payload.reason_code == "NSFW" else payload.reason_code
+    report = await TrustSafetyService(session).create_report(
+        current_user.id,
+        CreateReportRequest(
+            target_type="MESSAGE",
+            target_id=message_id,
+            category=cat,  # type: ignore[arg-type]
+            description=payload.description,
+        ),
+        request=request,
     )
-    session.add(report)
-    await session.commit()
     return ApiResponse.ok({"report_id": str(report.id), "status": report.status})

@@ -379,6 +379,21 @@ class SocialFeedService:
         await self._attach_post_hashtags(post.id, tags, is_public_published=is_public_published)
 
         if is_public_published:
+            from modules.trust_safety.service import TrustSafetyService
+
+            safety = await TrustSafetyService(self._session).screen_user_content(
+                user_id=author_id,
+                target_type="POST",
+                target_id=post.id,
+                text=caption,
+            )
+            if safety.decision == "REJECT":
+                post.moderation_status = "PENDING_REVIEW"
+                post.visibility = "PRIVATE"
+            elif safety.decision == "ALLOW_WITH_LIMITATION":
+                post.moderation_status = "LIMITED"
+
+        if is_public_published and post.moderation_status == "APPROVED":
             await self._users.adjust_posts_count(author_id, 1)
 
         await self._session.commit()
@@ -574,6 +589,9 @@ class SocialFeedService:
         )
         if blocked_ids:
             stmt = stmt.where(~Post.author_id.in_(blocked_ids))
+        muted_ids = await self._users.get_muted_post_author_ids(viewer_id)
+        if muted_ids:
+            stmt = stmt.where(~Post.author_id.in_(muted_ids))
 
         if viewer_id is not None:
             allowed_private = list(following_ids | {viewer_id})
@@ -684,7 +702,8 @@ class SocialFeedService:
     ) -> tuple[list[PostOut], str | None, bool]:
         following_ids = await self._users.get_following_ids(viewer_id)
         blocked_ids = await self._users.get_blocked_user_ids(viewer_id)
-        target_ids = (following_ids | {viewer_id}) - blocked_ids
+        muted_ids = await self._users.get_muted_post_author_ids(viewer_id)
+        target_ids = (following_ids | {viewer_id}) - blocked_ids - muted_ids
         if not target_ids:
             return [], None, False
 
@@ -1077,13 +1096,27 @@ class SocialFeedService:
         limit: int,
         offset: int = 0,
     ) -> list[CommentOut]:
-        await self._require_visible_post(post_id, viewer_id)
+        post = await self._require_visible_post(post_id, viewer_id)
         blocked = await self._users.get_blocked_user_ids(viewer_id)
 
         stmt = select(Comment).where(
             Comment.post_id == post_id,
             Comment.deleted_at.is_(None),
         )
+        if viewer_id is None:
+            stmt = stmt.where(Comment.moderation_status == "APPROVED")
+        elif viewer_id != post.author_id:
+            stmt = stmt.where(
+                or_(
+                    Comment.moderation_status == "APPROVED",
+                    and_(
+                        Comment.moderation_status == "PENDING_APPROVAL",
+                        Comment.author_id == viewer_id,
+                    ),
+                )
+            )
+        else:
+            stmt = stmt.where(Comment.moderation_status.in_(("APPROVED", "PENDING_APPROVAL")))
         if parent_id is None:
             stmt = stmt.where(Comment.parent_comment_id.is_(None)).order_by(
                 Comment.is_pinned.desc(), Comment.likes_count.desc(), Comment.created_at.desc()
@@ -1172,6 +1205,17 @@ class SocialFeedService:
         author_id: uuid.UUID,
         payload: CreateCommentRequest,
     ) -> CommentOut:
+        from modules.trust_safety.policies import has_active_enforcement
+
+        comment_restriction = await has_active_enforcement(
+            self._session, author_id, "COMMENT_RESTRICTION"
+        )
+        if comment_restriction is not None:
+            raise ForbiddenError(
+                code="COMMENT_RESTRICTED",
+                message="Tài khoản của bạn đang bị hạn chế bình luận.",
+            )
+
         post = await self._require_visible_post(post_id, author_id)
         if not post.allow_comments:
             raise ForbiddenError(
@@ -1183,6 +1227,10 @@ class SocialFeedService:
                 code="COMMENTS_RESTRICTED",
                 message="Quyền riêng tư của tác giả không cho phép bạn bình luận.",
             )
+
+        is_restricted_by_owner = await self._users.is_restricted_for(
+            post.author_id, author_id, "comments"
+        )
 
         root_parent_id: uuid.UUID | None = None
         reply_to_user_id: uuid.UUID | None = None
@@ -1218,8 +1266,19 @@ class SocialFeedService:
             parent_comment_id=root_parent_id,
             reply_to_user_id=reply_to_user_id,
             content=payload.content.strip(),
+            moderation_status="PENDING_APPROVAL" if is_restricted_by_owner else "APPROVED",
         )
         self._session.add(comment)
+        from modules.trust_safety.service import TrustSafetyService
+
+        safety = await TrustSafetyService(self._session).screen_user_content(
+            user_id=author_id,
+            target_type="COMMENT",
+            target_id=comment.id,
+            text=comment.content,
+        )
+        if safety.decision == "REJECT":
+            comment.moderation_status = "PENDING_APPROVAL"
         post.comments_count += 1
         post.engagement_score = _compute_engagement_score(post)
         await self._session.commit()

@@ -43,6 +43,14 @@ DEFAULT_NOTIFICATION_TYPES: dict[str, bool] = {
     "AI_AGENT": True,
     "AI_AGENT_APPROVAL": True,
     "AI_AGENT_RESULT": True,
+    "REPORT_RECEIVED": True,
+    "REPORT_STATUS_CHANGED": True,
+    "CONTENT_REMOVED": True,
+    "ACCOUNT_RESTRICTED": True,
+    "ACCOUNT_SUSPENDED": True,
+    "APPEAL_RECEIVED": True,
+    "APPEAL_DECISION": True,
+    "RESTRICTION_EXPIRED": True,
 }
 
 _CATEGORY_BY_TYPE: dict[str, str] = {
@@ -53,6 +61,14 @@ _CATEGORY_BY_TYPE: dict[str, str] = {
     "AI_AGENT_APPROVAL": "AI_AGENT",
     "AI_AGENT_RESULT": "AI_AGENT",
     "AI_AGENT": "AI_AGENT",
+    "REPORT_RECEIVED": "SYSTEM",
+    "REPORT_STATUS_CHANGED": "SYSTEM",
+    "CONTENT_REMOVED": "ACCOUNT",
+    "ACCOUNT_RESTRICTED": "ACCOUNT",
+    "ACCOUNT_SUSPENDED": "ACCOUNT",
+    "APPEAL_RECEIVED": "ACCOUNT",
+    "APPEAL_DECISION": "ACCOUNT",
+    "RESTRICTION_EXPIRED": "ACCOUNT",
 }
 
 
@@ -94,6 +110,15 @@ def _target_url(entity_type: str | None, entity_id: uuid.UUID | None, notif_type
         return f"/ai/agents?taskId={entity_id}" if entity_id else "/ai/agents"
     if notif_type == "ACCOUNT_SECURITY":
         return "/settings/security"
+    if notif_type in (
+        "CONTENT_REMOVED",
+        "ACCOUNT_RESTRICTED",
+        "ACCOUNT_SUSPENDED",
+        "APPEAL_RECEIVED",
+        "APPEAL_DECISION",
+        "RESTRICTION_EXPIRED",
+    ):
+        return "/safety/account-status"
     return "/notifications"
 
 
@@ -134,6 +159,11 @@ class NotificationService:
     ) -> Notification | None:
         if actor_id is not None and actor_id == recipient_id:
             return None
+        if actor_id is not None:
+            if await self._users.is_notification_muted(recipient_id, actor_id):
+                return None
+            if await self._users.is_restricted_for(recipient_id, actor_id, "interactions"):
+                return None
 
         pref = await self._get_or_init_pref(recipient_id)
         now = datetime.now(UTC)

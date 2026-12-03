@@ -1,10 +1,16 @@
 "use client";
 
-import { BadgeCheck, Ban, Flag, MessageCircle, Settings } from "lucide-react";
+import { BadgeCheck, Ban, Flag, MessageCircle, Settings, ShieldOff, VolumeX } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+import { ReportModal } from "@/components/safety/ReportModal";
+import {
+  BlockConfirmModal,
+  MuteSettingsModal,
+  RestrictSettingsModal,
+} from "@/components/safety/UserSafetyControls";
 import { AppShell } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -31,6 +37,10 @@ export function ProfileView({ username }: { username: string }) {
   const [followModalType, setFollowModalType] = useState<"followers" | "following" | null>(null);
   const [followList, setFollowList] = useState<UserSummary[]>([]);
   const [followLoading, setFollowLoading] = useState(false);
+  const [blockOpen, setBlockOpen] = useState(false);
+  const [muteOpen, setMuteOpen] = useState(false);
+  const [restrictOpen, setRestrictOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
 
   const loadProfile = useCallback(async () => {
     setLoading(true);
@@ -87,18 +97,12 @@ export function ProfileView({ username }: { username: string }) {
     }
   };
 
-  const handleBlock = async () => {
-    if (!profile) return;
-    await apiFetch(`/users/${profile.id}/block`, { method: "POST" });
-    void loadProfile();
+  const handleBlock = () => {
+    setBlockOpen(true);
   };
 
-  const handleReport = async () => {
-    if (!profile) return;
-    await apiFetch(`/users/${profile.id}/report`, {
-      method: "POST",
-      body: JSON.stringify({ reason_code: "HARASSMENT", description: "Báo cáo từ trang hồ sơ" }),
-    });
+  const handleReport = () => {
+    setReportOpen(true);
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -224,6 +228,24 @@ export function ProfileView({ username }: { username: string }) {
                       }}
                     >
                       <MessageCircle className="h-4 w-4" /> Nhắn tin
+                    </Button>
+                    <Button
+                      variant={profile.is_muted ? "secondary" : "ghost"}
+                      size="sm"
+                      onClick={() => setMuteOpen(true)}
+                      aria-label="Mute tài khoản"
+                      title="Ẩn bài viết & thông báo (Mute)"
+                    >
+                      <VolumeX className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant={profile.is_restricted ? "secondary" : "ghost"}
+                      size="sm"
+                      onClick={() => setRestrictOpen(true)}
+                      aria-label="Hạn chế tài khoản"
+                      title="Hạn chế bình luận & tin nhắn (Restrict)"
+                    >
+                      <ShieldOff className="h-4 w-4" />
                     </Button>
                     <Button variant="ghost" size="sm" onClick={handleBlock} aria-label="Chặn">
                       <Ban className="h-4 w-4" />
@@ -401,6 +423,39 @@ export function ProfileView({ username }: { username: string }) {
           )}
         </div>
       </Modal>
+
+      <BlockConfirmModal
+        open={blockOpen}
+        onClose={() => setBlockOpen(false)}
+        targetUserId={profile.id}
+        targetUsername={profile.username}
+        onCompleted={() => void loadProfile()}
+      />
+      <MuteSettingsModal
+        open={muteOpen}
+        onClose={() => setMuteOpen(false)}
+        targetUserId={profile.id}
+        targetUsername={profile.username}
+        isMuted={Boolean(profile.is_muted)}
+        onChanged={(muted) => setProfile((p) => (p ? { ...p, is_muted: muted } : p))}
+      />
+      <RestrictSettingsModal
+        open={restrictOpen}
+        onClose={() => setRestrictOpen(false)}
+        targetUserId={profile.id}
+        targetUsername={profile.username}
+        isRestricted={Boolean(profile.is_restricted)}
+        onChanged={(restricted) =>
+          setProfile((p) => (p ? { ...p, is_restricted: restricted } : p))
+        }
+      />
+      <ReportModal
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        targetType="USER"
+        targetId={profile.id}
+        targetLabel={`@${profile.username}`}
+      />
     </AppShell>
   );
 }

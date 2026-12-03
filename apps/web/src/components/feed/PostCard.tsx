@@ -18,6 +18,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { HlsVideoPlayer } from "@/components/feed/HlsVideoPlayer";
+import { ReportModal } from "@/components/safety/ReportModal";
 import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 import { apiFetch, type PostOut } from "@/lib/api-client";
@@ -60,6 +61,7 @@ export function PostCard({
   const [slideIdx, setSlideIdx] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [shareDmOpen, setShareDmOpen] = useState(false);
   const [shareConvs, setShareConvs] = useState<ConversationItem[]>([]);
   const mediaList = post.media;
@@ -236,12 +238,13 @@ export function PostCard({
                     <Trash2 className="h-3.5 w-3.5" /> Xóa bài viết
                   </button>
                 )}
-                {!isOwner && onReport && (
+                {!isOwner && user && (
                   <button
                     type="button"
                     onClick={() => {
                       setMenuOpen(false);
-                      onReport(post);
+                      setReportOpen(true);
+                      onReport?.(post);
                     }}
                     className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-amber-300 hover:bg-amber-500/10"
                   >
@@ -387,6 +390,14 @@ export function PostCard({
           )}
         </div>
       </Modal>
+
+      <ReportModal
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        targetType="POST"
+        targetId={post.id}
+        targetLabel={`Bài viết của @${post.author.username}`}
+      />
     </article>
   );
 }

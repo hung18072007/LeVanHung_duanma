@@ -227,6 +227,77 @@ async def _on_account_security(event: DomainEvent) -> None:
         )
 
 
+async def _on_trust_safety_event(event: DomainEvent) -> None:
+    user_id_str = event.payload.get("user_id")
+    if not user_id_str:
+        return
+    user_id = uuid.UUID(str(user_id_str))
+    mapping: dict[str, tuple[str, str, str]] = {
+        "trust_safety.report_received": (
+            "REPORT_RECEIVED",
+            "SYSTEM",
+            "Báo cáo của bạn đã được hệ thống Trust & Safety tiếp nhận xem xét.",
+        ),
+        "trust_safety.report_status_changed": (
+            "REPORT_STATUS_CHANGED",
+            "SYSTEM",
+            f"Trạng thái báo cáo của bạn đã cập nhật: {event.payload.get('status', 'UPDATED')}.",
+        ),
+        "trust_safety.content_removed": (
+            "CONTENT_REMOVED",
+            "ACCOUNT",
+            "Một nội dung của bạn đã bị xử lý do vi phạm Tiêu chuẩn cộng đồng. "
+            "Bạn có thể gửi khiếu nại.",
+        ),
+        "trust_safety.account_restricted": (
+            "ACCOUNT_RESTRICTED",
+            "ACCOUNT",
+            "Tài khoản của bạn nhận cảnh báo/hạn chế "
+            f"({event.payload.get('level', 'RESTRICTION')}).",
+        ),
+        "trust_safety.account_suspended": (
+            "ACCOUNT_SUSPENDED",
+            "ACCOUNT",
+            "Trạng thái tài khoản của bạn đã thay đổi do vi phạm chính sách. "
+            "Xem chi tiết và gửi khiếu nại nếu cần.",
+        ),
+        "trust_safety.appeal_received": (
+            "APPEAL_RECEIVED",
+            "ACCOUNT",
+            "Đơn khiếu nại của bạn đã được tiếp nhận và sẽ do kiểm duyệt viên độc lập xem xét.",
+        ),
+        "trust_safety.appeal_decision": (
+            "APPEAL_DECISION",
+            "ACCOUNT",
+            f"Kết quả khiếu nại của bạn: {event.payload.get('decision', 'RESOLVED')}.",
+        ),
+        "trust_safety.restriction_expired": (
+            "RESTRICTION_EXPIRED",
+            "ACCOUNT",
+            "Hạn chế/tạm khóa trên tài khoản của bạn đã kết thúc và được khôi phục.",
+        ),
+    }
+    notif_type, category, text = mapping[event.event_name]
+    ref = (
+        event.payload.get("report_id")
+        or event.payload.get("appeal_id")
+        or event.payload.get("level")
+        or ""
+    )
+    async with get_session_factory()() as session:
+        await NotificationService(session).create_and_push(
+            recipient_id=user_id,
+            actor_id=None,
+            notif_type=notif_type,
+            category=category,
+            entity_type="safety",
+            entity_id=None,
+            payload_json={"text": text},
+            dedup_key=f"ts:{event.event_name}:{user_id}:{ref}",
+            dedup_window_seconds=30,
+        )
+
+
 def register_notification_handlers() -> None:
     event_bus.clear()
     event_bus.subscribe("user.followed", _on_user_followed)
@@ -238,3 +309,14 @@ def register_notification_handlers() -> None:
     event_bus.subscribe("conversation.member_added", _on_group_member_added)
     event_bus.subscribe("ai_agent.task_finished", _on_ai_agent_result)
     event_bus.subscribe("account.security_alert", _on_account_security)
+    for ts_ev in (
+        "trust_safety.report_received",
+        "trust_safety.report_status_changed",
+        "trust_safety.content_removed",
+        "trust_safety.account_restricted",
+        "trust_safety.account_suspended",
+        "trust_safety.appeal_received",
+        "trust_safety.appeal_decision",
+        "trust_safety.restriction_expired",
+    ):
+        event_bus.subscribe(ts_ev, _on_trust_safety_event)

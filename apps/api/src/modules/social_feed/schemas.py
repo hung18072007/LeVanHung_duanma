@@ -165,5 +165,23 @@ class SearchResultOut(BaseModel):
 
 
 class ReportContentRequest(BaseModel):
-    reason_code: Literal["SPAM", "HARASSMENT", "NSFW", "VIOLENCE", "SCAM", "COPYRIGHT"]
-    description: str | None = Field(default=None, max_length=1000)
+    reason_code: Literal[
+        "SPAM",
+        "HARASSMENT",
+        "BULLYING",
+        "HATE_SPEECH",
+        "NSFW",
+        "SEXUAL_EXPLOITATION",
+        "CHILD_SAFETY",
+        "VIOLENCE",
+        "THREATS",
+        "SCAM",
+        "FRAUD",
+        "IMPERSONATION",
+        "COPYRIGHT",
+        "MISINFORMATION",
+        "SELF_HARM",
+        "ILLEGAL_CONTENT",
+        "OTHER",
+    ]
+    description: str | None = Field(default=None, max_length=1500)

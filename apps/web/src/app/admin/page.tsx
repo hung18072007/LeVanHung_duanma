@@ -217,9 +217,14 @@ export default function AdminDashboardPage() {
             <ShieldAlert className="h-6 w-6 text-brand-coral" />
             Admin &amp; Moderation Dashboard
           </h1>
-          <Button variant="secondary" size="sm" onClick={() => void loadAdminData()}>
-            Làm mới
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link href="/admin/moderation">
+              <Button size="sm">Trust &amp; Safety Studio</Button>
+            </Link>
+            <Button variant="secondary" size="sm" onClick={() => void loadAdminData()}>
+              Làm mới
+            </Button>
+          </div>
         </div>
 
         {error ? (

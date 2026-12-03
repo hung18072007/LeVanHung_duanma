@@ -1,5 +1,6 @@
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core_shared.auth_crypto import decode_access_token
 from core_shared.database import get_db_session
 from core_shared.exceptions import ForbiddenError, UnauthorizedError
+from modules.trust_safety.policies import expire_due_enforcements
 from modules.users_auth.models import User
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -31,7 +33,18 @@ async def _load_active_user(session: AsyncSession, user_id: uuid.UUID) -> Authen
     if user.status == "BANNED":
         raise ForbiddenError(code="ACCOUNT_BANNED", message="Tài khoản đã bị khóa vĩnh viễn.")
     if user.status == "SUSPENDED":
-        raise ForbiddenError(code="ACCOUNT_SUSPENDED", message="Tài khoản đang bị tạm khóa.")
+        if user.suspended_until is not None:
+            sup_until = (
+                user.suspended_until
+                if user.suspended_until.tzinfo is not None
+                else user.suspended_until.replace(tzinfo=UTC)
+            )
+            if sup_until <= datetime.now(UTC):
+                await expire_due_enforcements(session, user_id=user.id)
+                await session.commit()
+                await session.refresh(user)
+        if user.status == "SUSPENDED":
+            raise ForbiddenError(code="ACCOUNT_SUSPENDED", message="Tài khoản đang bị tạm khóa.")
     if user.status not in ("ACTIVE", "PENDING_VERIFY"):
         raise UnauthorizedError(code="ACCOUNT_INACTIVE", message="Tài khoản chưa sẵn sàng.")
     return AuthenticatedUser(

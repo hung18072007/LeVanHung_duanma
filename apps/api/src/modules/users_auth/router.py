@@ -8,7 +8,8 @@ from core_shared.database import get_db_session
 from core_shared.rate_limit import rate_limiter
 from core_shared.schemas import ApiResponse
 from core_shared.ws_manager import ws_manager
-from modules.admin_panel.models import ContentReport
+from modules.trust_safety.schemas import CreateReportRequest
+from modules.trust_safety.service import TrustSafetyService
 from modules.users_auth.dependencies import (
     AuthenticatedUser,
     get_current_user,
@@ -563,18 +564,19 @@ async def unblock_user(
 async def report_user(
     user_id: uuid.UUID,
     payload: ReportUserRequest,
+    request: Request,
     current_user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[dict[str, str]]:
-    report = ContentReport(
-        reporter_id=current_user.id,
-        source="USER_REPORT",
-        target_type="USER",
-        target_id=user_id,
-        reason_code=payload.reason_code,
-        description=payload.description,
-        status="OPEN",
+    cat = "SEXUAL_EXPLOITATION" if payload.reason_code == "NSFW" else payload.reason_code
+    report = await TrustSafetyService(session).create_report(
+        current_user.id,
+        CreateReportRequest(
+            target_type="USER",
+            target_id=user_id,
+            category=cat,  # type: ignore[arg-type]
+            description=payload.description,
+        ),
+        request=request,
     )
-    session.add(report)
-    await session.commit()
     return ApiResponse.ok({"report_id": str(report.id), "status": report.status})

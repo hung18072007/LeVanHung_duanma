@@ -63,6 +63,8 @@ export interface UserProfileOut {
   following_status: "NONE" | "PENDING" | "ACCEPTED";
   is_followed_by: boolean;
   is_blocked: boolean;
+  is_muted?: boolean;
+  is_restricted?: boolean;
   is_own_profile: boolean;
 }
 

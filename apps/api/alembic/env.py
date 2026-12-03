@@ -18,6 +18,7 @@ from modules.notifications import models as notif_models  # noqa: F401
 from modules.recommendations import models as rec_models  # noqa: F401
 from modules.social_feed import models as feed_models  # noqa: F401
 from modules.studio import models as studio_models  # noqa: F401
+from modules.trust_safety import models as trust_safety_models  # noqa: F401
 from modules.users_auth import models as user_models  # noqa: F401
 
 config = context.config

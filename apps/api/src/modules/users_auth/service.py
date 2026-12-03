@@ -1040,6 +1040,7 @@ class UsersAuthService:
 
         following_status: str = "NONE"
         is_followed_by = False
+        is_muted, is_restricted = await self._facade.get_safety_flags(viewer_id, user.id)
         if viewer_id is not None and viewer_id != user.id:
             f_row = (
                 await self._session.execute(
@@ -1071,6 +1072,8 @@ class UsersAuthService:
             following_status=following_status,  # type: ignore[arg-type]
             is_followed_by=is_followed_by,
             is_blocked=is_blocked,
+            is_muted=is_muted,
+            is_restricted=is_restricted,
             is_own_profile=(viewer_id == user.id),
         )
 

@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from modules.trust_safety.models import UserMute, UserRestriction
 from modules.users_auth.models import (
     User,
     UserBlock,
@@ -162,6 +163,8 @@ class UsersFacade:
             return True
         if await self.is_blocked_pair(sender_id, recipient_id):
             return False
+        if await self.is_restricted_for(recipient_id, sender_id, "messages"):
+            return False
         recipient = (
             await self._session.execute(
                 select(User).where(
@@ -252,3 +255,75 @@ class UsersFacade:
             )
         ).scalar_one_or_none()
         return True if privacy is None else bool(privacy.allow_personalized_feed)
+
+    async def get_muted_post_author_ids(self, viewer_id: uuid.UUID | None) -> set[uuid.UUID]:
+        if viewer_id is None:
+            return set()
+        rows = (
+            (
+                await self._session.execute(
+                    select(UserMute.muted_id).where(
+                        UserMute.muter_id == viewer_id,
+                        UserMute.mute_posts.is_(True),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return set(rows)
+
+    async def is_notification_muted(self, recipient_id: uuid.UUID, actor_id: uuid.UUID) -> bool:
+        row = (
+            await self._session.execute(
+                select(UserMute.mute_notifications).where(
+                    UserMute.muter_id == recipient_id,
+                    UserMute.muted_id == actor_id,
+                    UserMute.mute_notifications.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        return row is not None
+
+    async def is_restricted_for(
+        self, owner_id: uuid.UUID, actor_id: uuid.UUID | None, scope: str = "comments"
+    ) -> bool:
+        if actor_id is None or owner_id == actor_id:
+            return False
+        row = (
+            await self._session.execute(
+                select(UserRestriction).where(
+                    UserRestriction.restricter_id == owner_id,
+                    UserRestriction.restricted_id == actor_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            return False
+        if scope == "comments":
+            return bool(row.restrict_comments)
+        if scope == "messages":
+            return bool(row.restrict_messages)
+        return bool(row.restrict_interactions)
+
+    async def get_safety_flags(
+        self, viewer_id: uuid.UUID | None, target_id: uuid.UUID
+    ) -> tuple[bool, bool]:
+        if viewer_id is None or viewer_id == target_id:
+            return False, False
+        muted = (
+            await self._session.execute(
+                select(UserMute.muted_id).where(
+                    UserMute.muter_id == viewer_id, UserMute.muted_id == target_id
+                )
+            )
+        ).scalar_one_or_none()
+        restricted = (
+            await self._session.execute(
+                select(UserRestriction.restricted_id).where(
+                    UserRestriction.restricter_id == viewer_id,
+                    UserRestriction.restricted_id == target_id,
+                )
+            )
+        ).scalar_one_or_none()
+        return muted is not None, restricted is not None

@@ -36,6 +36,7 @@ from modules.messaging.schemas import (
     SendMessageRequest,
     UpdateConversationRequest,
 )
+from modules.trust_safety.policies import has_active_enforcement
 from modules.users_auth.facade import UsersFacade
 
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -1215,6 +1216,14 @@ class MessagingService:
             limit=settings.messaging_rate_limit_per_minute,
             window_seconds=60,
         )
+        msg_restriction = await has_active_enforcement(
+            self._session, sender_id, "MESSAGING_RESTRICTION"
+        )
+        if msg_restriction is not None:
+            raise ForbiddenError(
+                code="MESSAGING_RESTRICTED",
+                message="Tài khoản của bạn đang bị hạn chế tính năng nhắn tin.",
+            )
         await self._require_active_member(conversation_id, sender_id)
         conv = (
             await self._session.execute(
@@ -1253,6 +1262,11 @@ class MessagingService:
                 if await self._users.is_blocked_pair(sender_id, oid):
                     raise ForbiddenError(
                         code="USER_BLOCKED", message="Không thể gửi tin nhắn do có quan hệ chặn."
+                    )
+                if await self._users.is_restricted_for(oid, sender_id, "messages"):
+                    raise ForbiddenError(
+                        code="USER_RESTRICTED",
+                        message="Người nhận đang hạn chế nhận tin nhắn từ tài khoản của bạn.",
                     )
 
         clean_body = _sanitize_text(payload.body)

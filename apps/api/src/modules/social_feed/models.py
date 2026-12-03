@@ -137,6 +137,9 @@ class Comment(Base):
     likes_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     replies_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    moderation_status: Mapped[str] = mapped_column(
+        String(25), nullable=False, default="APPROVED", server_default="APPROVED"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

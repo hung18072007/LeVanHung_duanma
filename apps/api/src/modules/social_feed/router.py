@@ -6,7 +6,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core_shared.database import get_db_session
 from core_shared.rate_limit import rate_limiter
 from core_shared.schemas import ApiResponse
-from modules.admin_panel.models import ContentReport
 from modules.social_feed.schemas import (
     CommentOut,
     CreateCommentRequest,
@@ -27,6 +26,8 @@ from modules.social_feed.schemas import (
     WatchHistoryItemOut,
 )
 from modules.social_feed.service import SocialFeedService
+from modules.trust_safety.schemas import CreateReportRequest
+from modules.trust_safety.service import TrustSafetyService
 from modules.users_auth.dependencies import (
     AuthenticatedUser,
     get_current_user,
@@ -335,20 +336,45 @@ async def get_post_share_link(
 async def report_post(
     post_id: uuid.UUID,
     payload: ReportContentRequest,
+    request: Request,
     current_user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[dict[str, str]]:
-    report = ContentReport(
-        reporter_id=current_user.id,
-        source="USER_REPORT",
-        target_type="POST",
-        target_id=post_id,
-        reason_code=payload.reason_code,
-        description=payload.description,
-        status="OPEN",
+    cat = "SEXUAL_EXPLOITATION" if payload.reason_code == "NSFW" else payload.reason_code
+    report = await TrustSafetyService(session).create_report(
+        current_user.id,
+        CreateReportRequest(
+            target_type="POST",
+            target_id=post_id,
+            category=cat,  # type: ignore[arg-type]
+            description=payload.description,
+        ),
+        request=request,
     )
-    session.add(report)
-    await session.commit()
+    return ApiResponse.ok({"report_id": str(report.id), "status": report.status})
+
+
+@router.post(
+    "/comments/{comment_id}/report", status_code=201, response_model=ApiResponse[dict[str, str]]
+)
+async def report_comment(
+    comment_id: uuid.UUID,
+    payload: ReportContentRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiResponse[dict[str, str]]:
+    cat = "SEXUAL_EXPLOITATION" if payload.reason_code == "NSFW" else payload.reason_code
+    report = await TrustSafetyService(session).create_report(
+        current_user.id,
+        CreateReportRequest(
+            target_type="COMMENT",
+            target_id=comment_id,
+            category=cat,  # type: ignore[arg-type]
+            description=payload.description,
+        ),
+        request=request,
+    )
     return ApiResponse.ok({"report_id": str(report.id), "status": report.status})
 
 
