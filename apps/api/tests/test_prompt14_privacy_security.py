@@ -607,3 +607,219 @@ async def test_deactivation_permanent_deletion_retention_and_privacy_audit_logs(
     ).scalar_one()
     assert refreshed_exp.status == "EXPIRED"
     _ = StorageAdapter()
+
+
+@pytest.mark.asyncio
+async def test_mutual_following_privacy_oauth_state_and_idor_boundaries(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tok_a, _, uid_a = await _register_verified(
+        client, email="p14mutA@vyro.test", username="p14_mut_a", display_name="P14 Mut A"
+    )
+    tok_b, _, uid_b = await _register_verified(
+        client, email="p14mutB@vyro.test", username="p14_mut_b", display_name="P14 Mut B"
+    )
+    hdr_a = {"Authorization": f"Bearer {tok_a}"}
+    hdr_b = {"Authorization": f"Bearer {tok_b}"}
+
+    # OAuth JWT confusion guard: access token đưa vào state phải bị từ chối INVALID_OAUTH_STATE
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-client-id")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "test-client-secret")
+    get_settings.cache_clear()
+    try:
+        bad_oauth = await client.post(
+            "/api/v1/auth/oauth/google/callback",
+            json={"code": "dummy", "state": tok_a, "code_verifier": "verifier123"},
+        )
+        assert bad_oauth.status_code == 422, bad_oauth.text
+        assert bad_oauth.json()["error"]["code"] == "INVALID_OAUTH_STATE"
+    finally:
+        monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+        monkeypatch.delenv("GOOGLE_CLIENT_SECRET", raising=False)
+        get_settings.cache_clear()
+
+    # Alice đặt MUTUAL cho comment/mention/group & tắt show_following_list
+    await client.patch(
+        "/api/v1/users/me/privacy",
+        headers=hdr_a,
+        json={
+            "who_can_comment": "MUTUAL",
+            "who_can_mention": "FOLLOWING",
+            "who_can_add_to_group": "MUTUAL",
+            "show_following_list": False,
+        },
+    )
+    post_a = await client.post(
+        "/api/v1/posts",
+        headers=hdr_a,
+        json={"post_type": "TEXT", "caption": "Bài viết kiểm tra MUTUAL"},
+    )
+    post_id = post_a.json()["data"]["id"]
+
+    # Bob mới follow 1 chiều -> chưa MUTUAL nên không comment/group/xem following được
+    await client.post(f"/api/v1/users/{uid_a}/follow", headers=hdr_b)
+    assert (
+        await client.post(
+            f"/api/v1/posts/{post_id}/comments",
+            headers=hdr_b,
+            json={"content": "Bình luận thử"},
+        )
+    ).status_code == 403
+    assert (
+        await client.post(
+            "/api/v1/conversations",
+            headers=hdr_b,
+            json={"conv_type": "GROUP", "title": "Mutual Grp", "participant_ids": [str(uid_a)]},
+        )
+    ).status_code == 403
+    assert (await client.get(f"/api/v1/users/{uid_a}/following", headers=hdr_b)).status_code == 403
+
+    # Alice follow lại Bob -> thành MUTUAL + FOLLOWING -> mọi quyền mở khóa
+    await client.post(f"/api/v1/users/{uid_b}/follow", headers=hdr_a)
+    ok_cmt = await client.post(
+        f"/api/v1/posts/{post_id}/comments",
+        headers=hdr_b,
+        json={"content": "Chào @p14_mut_a giờ đã mutual!"},
+    )
+    assert ok_cmt.status_code == 201, ok_cmt.text
+    ok_grp = await client.post(
+        "/api/v1/conversations",
+        headers=hdr_b,
+        json={"conv_type": "GROUP", "title": "Mutual Grp OK", "participant_ids": [str(uid_a)]},
+    )
+    assert ok_grp.status_code == 201, ok_grp.text
+
+    # IDOR check: Bob không thể xóa export hay thu hồi session của Alice
+    exp_a = await client.post("/api/v1/users/me/data-export", headers=hdr_a, json={})
+    exp_a_id = exp_a.json()["data"]["id"]
+    assert (
+        await client.delete(f"/api/v1/users/me/data-export/{exp_a_id}", headers=hdr_b)
+    ).status_code == 403
+
+    sess_a = (await client.get("/api/v1/users/me/sessions", headers=hdr_a)).json()["data"][0]["id"]
+    rev_b = await client.delete(f"/api/v1/users/me/sessions/{sess_a}", headers=hdr_b)
+    assert rev_b.status_code in (403, 404)
+    assert (await client.get("/api/v1/users/me/privacy", headers=hdr_a)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_mfa_regen_reactivation_guard_and_due_retention_deletion(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    from modules.privacy_security.models import AccountDeletionRequest
+    from modules.users_auth.models import User
+
+    tok, _, uid = await _register_verified(
+        client, email="p14deep@vyro.test", username="p14_deep", display_name="P14 Deep"
+    )
+    hdr = {"Authorization": f"Bearer {tok}"}
+
+    # Bật MFA & regenerate recovery codes
+    setup = await client.post(
+        "/api/v1/users/me/mfa/setup", headers=hdr, json={"password": "StrongPass123"}
+    )
+    secret = setup.json()["data"]["secret"]
+    ver = await client.post(
+        "/api/v1/users/me/mfa/verify",
+        headers=hdr,
+        json={"code": generate_totp_code(secret)},
+    )
+    old_codes = ver.json()["data"]["recovery_codes"]
+
+    regen = await client.post(
+        "/api/v1/users/me/mfa/recovery-codes/regenerate",
+        headers=hdr,
+        json={"password": "StrongPass123", "code": generate_totp_code(secret)},
+    )
+    assert regen.status_code == 200
+    new_codes = regen.json()["data"]["recovery_codes"]
+    assert new_codes != old_codes
+
+    # Mã cũ chưa dùng cũng bị vô hiệu hóa khi login challenge; sai mã ghi MFA_CHALLENGE_FAILED
+    chal = await client.post(
+        "/api/v1/auth/login",
+        json={"identifier": "p14_deep", "password": "StrongPass123"},
+    )
+    ctok = chal.json()["error"]["details"]["challenge_token"]
+    bad_old = await client.post(
+        "/api/v1/auth/mfa/verify",
+        json={"challenge_token": ctok, "code": old_codes[0]},
+    )
+    assert bad_old.status_code == 401
+    evs = (await client.get("/api/v1/users/me/security-events", headers=hdr)).json()["data"]
+    assert any(e["event_type"] == "MFA_CHALLENGE_FAILED" for e in evs)
+
+    # Deactivate khi có MFA -> reactivate thiếu MFA bị 403 MFA_REQUIRED, đủ TOTP thành công
+    assert (
+        await client.post(
+            "/api/v1/users/me/deactivation",
+            headers=hdr,
+            json={"password": "StrongPass123"},
+        )
+    ).status_code == 200
+    no_mfa_react = await client.post(
+        "/api/v1/auth/reactivate",
+        json={"email_or_username": "p14_deep", "password": "StrongPass123"},
+    )
+    assert no_mfa_react.status_code == 403
+    assert no_mfa_react.json()["error"]["code"] == "MFA_REQUIRED"
+
+    ok_react = await client.post(
+        "/api/v1/auth/reactivate",
+        json={
+            "email_or_username": "p14_deep",
+            "password": "StrongPass123",
+            "mfa_code": generate_totp_code(secret),
+        },
+    )
+    assert ok_react.status_code == 200
+    hdr2 = {"Authorization": f"Bearer {ok_react.json()['data']['access_token']}"}
+
+    # SUSPENDED account không thể lách bằng self-deactivation
+    u_row = (await db_session.execute(select(User).where(User.id == uid))).scalar_one()
+    u_row.status = "SUSPENDED"
+    await db_session.commit()
+    susp_deact = await client.post(
+        "/api/v1/users/me/deactivation",
+        headers=hdr2,
+        json={"password": "StrongPass123"},
+    )
+    assert susp_deact.status_code == 403
+    u_row.status = "ACTIVE"
+    await db_session.commit()
+
+    # Due AccountDeletionRequest quá grace period tự động chạy qua /admin/retention/cleanup
+    del_req = await client.post(
+        "/api/v1/users/me/deletion",
+        headers=hdr2,
+        json={"password": "StrongPass123", "confirmation": "XOA TAI KHOAN"},
+    )
+    assert del_req.status_code == 200
+    del_id = uuid.UUID(del_req.json()["data"]["id"])
+    del_row = (
+        await db_session.execute(
+            select(AccountDeletionRequest).where(AccountDeletionRequest.id == del_id)
+        )
+    ).scalar_one()
+    del_row.grace_period_ends_at = datetime.now(UTC) - timedelta(hours=1)
+    await db_session.commit()
+
+    tok_adm, _, uid_adm = await _register_verified(
+        client, email="p14adm2@vyro.test", username="p14_adm2", display_name="P14 Adm2"
+    )
+    adm_row = (await db_session.execute(select(User).where(User.id == uid_adm))).scalar_one()
+    adm_row.role = "ADMIN"
+    await db_session.commit()
+    hdr_adm = {"Authorization": f"Bearer {tok_adm}"}
+
+    # RBAC kiểm tra /admin/privacy/audit-logs
+    assert (await client.get("/api/v1/admin/privacy/audit-logs", headers=hdr2)).status_code == 403
+    cleanup = await client.post("/api/v1/admin/retention/cleanup", headers=hdr_adm)
+    assert cleanup.status_code == 200
+    assert cleanup.json()["data"]["due_deletions_processed"] >= 1
+
+    await db_session.refresh(u_row)
+    assert u_row.status == "DELETED"
+    adm_logs = await client.get("/api/v1/admin/privacy/audit-logs", headers=hdr_adm)
+    assert adm_logs.status_code == 200
+    assert any(row["action"] == "ACCOUNT_DELETION_COMPLETED" for row in adm_logs.json()["data"])

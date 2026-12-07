@@ -60,12 +60,13 @@ Hệ thống **Privacy, Account Security & Personal Data Control** đã được
   - `mypy src`: **Success: no issues found in 132 source files**.
   - `alembic upgrade head` trên `vyro_local.db`: nâng cấp thành công lên `0017_phase13_privacy_security`.
 - **Backend Automated Test Suite (`pytest -v`):**
-  - Toàn bộ **67/67 tests PASSED** trong 240.88s (gồm 62 test cũ Prompt 01–13 và 5 test toàn diện mới trong `tests/test_prompt14_privacy_security.py`), **0 failed, 0 skipped**.
+  - Đợt kiểm thử toàn hệ thống ban đầu: **67/67 tests PASSED** trong 240.88s (62 test Prompt 01–13 + 5 test Prompt 14), **0 failed, 0 skipped**.
+  - Đợt mở rộng kiểm thử chuyên sâu `tests/test_prompt14_privacy_security.py`: **7/7 tests PASSED** trong 14.69s (bổ sung kiểm thử `MUTUAL`/`FOLLOWING` privacy, OAuth `state` confusion guard, cross-user IDOR export/session, regenerate recovery codes, reactivate với MFA, chặn tự vô hiệu hóa khi `SUSPENDED`, và auto-deletion qua `admin/retention/cleanup`).
 - **Frontend Checks (`apps/web`):**
   - `npm run typecheck` (`tsc --noEmit`): **0 errors**.
   - `npm run lint` (`next lint`): **No ESLint warnings or errors**.
   - `npm run build`: Biên dịch production thành công **45/45 routes**.
   - `node --test tests\*.test.mjs`: **42/42 tests PASSED, 0 failed** (bao gồm 2 bài test trong `tests/privacy-security.test.mjs`).
 - **Live Browser E2E Verification (`http://127.0.0.1:3000`):**
-  - Đăng ký & xác minh OTP thật -> `/settings/privacy` (bật Private Account & lưu bền vững qua reload) -> `/settings/security` -> `/settings/security/sessions` -> `/settings/security/mfa` (khởi tạo Base32 secret & `otpauth://`) -> `/settings/account` -> `/settings/account/data` (tạo export `READY 1.5 KB`) -> `/settings/account/deletion` (Desktop `1440x900` & Mobile `390x844` không tràn ngang, 0 console/page error, 0 HTTP 5xx).
-  - Lưu ý trung thực: Bước kiểm tra `/login` cuối cùng bằng webview bị ngắt kết nối Hub window sau lần restart server; đã xác minh bổ sung HTTP 200 trên `/login` (`http://127.0.0.1:3000/login`) và `/health/live` (`http://127.0.0.1:8000/health/live`) cùng unit test xử lý `MFA_REQUIRED` & `ACCOUNT_DEACTIVATED`.
+  - Đợt 1: Đăng ký + OTP -> `/settings/privacy` -> `/settings/security` -> `/settings/security/sessions` -> `/settings/security/mfa` -> `/settings/account` -> `/settings/account/data` -> `/settings/account/deletion` (Desktop `1440x900` & Mobile `390x844`).
+  - Đợt 2 (tương tác chuyên sâu): `/login` (HTTP 200) -> `/register` + OTP -> `/settings/privacy` (`MUTUAL`, `NOBODY`, `FOLLOWERS` + reload persistence) -> `/settings/security` (Đổi Username + Đổi Email qua OTP + Security Events Timeline) -> `/settings/account/data` (Tạo & Xóa gói Data Export + Xóa dữ liệu AI/Search) -> `/settings/account/deletion` (Gửi yêu cầu `XOA TAI KHOAN` -> `GRACE_PERIOD` -> Hủy thành công về `CANCELLED`). Tất cả đạt `0` console/page error và `0` HTTP >= 500.
