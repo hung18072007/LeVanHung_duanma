@@ -1,8 +1,19 @@
 "use client";
 
-import { Copy, PlusCircle, RefreshCw, Search, Send, UserPlus } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  PanelRightOpen,
+  Plus,
+  PlusCircle,
+  RefreshCw,
+  Search,
+  Send,
+  UserPlus,
+} from "lucide-react";
 import Link from "next/link";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { EmptyState, ErrorState } from "@/components/feedback/States";
 import { PostCard } from "@/components/feed/PostCard";
@@ -63,16 +74,87 @@ export default function FeedPage() {
   const [muted, setMuted] = useState(true);
   const [activePostId, setActivePostId] = useState<string | null>(null);
   const [sharePost, setSharePost] = useState<PostOut | null>(null);
+  const [insightsOpen, setInsightsOpen] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const slideRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   // Quick Text Composer State
   const [quickText, setQuickText] = useState("");
   const [quickPublishing, setQuickPublishing] = useState(false);
+
+  useEffect(() => {
+    const root = scrollContainerRef.current;
+    if (!root || posts.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let bestId: string | null = null;
+        let bestRatio = 0;
+        for (const entry of entries) {
+          const pid = (entry.target as HTMLElement).dataset.postId;
+          if (pid && entry.isIntersecting && entry.intersectionRatio > bestRatio) {
+            bestRatio = entry.intersectionRatio;
+            bestId = pid;
+          }
+        }
+        if (bestId && bestRatio >= 0.55) {
+          setActivePostId(bestId);
+          const idx = posts.findIndex((p) => p.id === bestId);
+          if (idx >= posts.length - 2 && hasMore && !loadingMore) {
+            void loadMore();
+          }
+        }
+      },
+      { root, threshold: [0.35, 0.6, 0.85] }
+    );
+
+    for (const p of posts) {
+      const el = slideRefs.current[p.id];
+      if (el) observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [hasMore, loadMore, loadingMore, posts]);
+
+  const jumpSlide = useCallback(
+    (delta: number) => {
+      if (posts.length === 0) return;
+      const currentIdx = Math.max(
+        0,
+        posts.findIndex((p) => p.id === (activePostId ?? posts[0]?.id))
+      );
+      const nextIdx = Math.min(posts.length - 1, Math.max(0, currentIdx + delta));
+      const target = posts[nextIdx];
+      if (target) {
+        slideRefs.current[target.id]?.scrollIntoView({ behavior: "smooth", block: "start" });
+        setActivePostId(target.id);
+      }
+    },
+    [activePostId, posts]
+  );
 
   // Comments Drawer State
   const [commentPost, setCommentPost] = useState<PostOut | null>(null);
   const [comments, setComments] = useState<CommentOut[]>([]);
   const [commentText, setCommentText] = useState("");
   const [commentLoading, setCommentLoading] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || composerOpen || Boolean(commentPost)) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        jumpSlide(1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        jumpSlide(-1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [commentPost, composerOpen, jumpSlide]);
 
   const handleQuickPost = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -93,7 +175,9 @@ export default function FeedPage() {
         return;
       }
       setQuickText("");
+      setComposerOpen(false);
       setPosts((prev) => [res.data!, ...prev]);
+      setActivePostId(res.data!.id);
       showToast({ title: "Đã xuất bản bài viết mới", variant: "success" });
     } finally {
       setQuickPublishing(false);
@@ -247,27 +331,66 @@ export default function FeedPage() {
     </div>
   );
 
+  const currentSlideIndex = Math.max(
+    0,
+    posts.findIndex((p) => p.id === (activePostId ?? posts[0]?.id))
+  );
+
   return (
-    <AppShell activeNav="feed" rightPanel={rightPanel}>
-      <div className="mx-auto max-w-xl px-4 py-5 space-y-5">
-        {/* Top Sticky Tab Switcher */}
-        <div className="sticky top-0 z-30 flex items-center justify-between gap-2 rounded-2xl border vyro-border vyro-glass px-2.5 py-2">
+    <AppShell
+      activeNav="feed"
+      fullHeight
+      hideRightPanel={!insightsOpen}
+      rightPanel={rightPanel}
+    >
+      <div className="relative flex h-full flex-col overflow-hidden">
+        {/* Ambient Cinema Glow Backdrop */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 overflow-hidden z-0"
+        >
+          <div className="absolute top-[18%] left-[22%] h-72 w-72 rounded-full bg-brand-indigo/15 blur-[110px]" />
+          <div className="absolute bottom-[16%] right-[20%] h-80 w-80 rounded-full bg-brand-pulse/12 blur-[120px]" />
+          <div className="hidden sm:block absolute top-[45%] right-[35%] h-56 w-56 rounded-full bg-brand-coral/10 blur-[110px]" />
+        </div>
+        {/* Compact Sticky Top Bar */}
+        <header className="shrink-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b vyro-border vyro-glass px-3 sm:px-6 py-2">
           <Tabs
             items={FEED_TABS}
             active={tab}
-            onChange={setTab}
+            onChange={(nextTab) => {
+              setTab(nextTab);
+              setActivePostId(null);
+            }}
             layoutId="feed-main-tabs"
             className="border-0 bg-transparent p-0"
           />
 
-          <div className="flex items-center gap-1 shrink-0">
-            <Link
-              href="/search"
-              aria-label="Tìm kiếm"
-              className="hidden sm:inline-flex xl:hidden rounded-xl p-2 text-ink-secondary hover:bg-white/10"
+          <div className="flex items-center gap-1.5 shrink-0">
+            {user && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setComposerOpen(true)}
+                className="h-8 px-3 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" /> Đăng nhanh
+              </Button>
+            )}
+            <button
+              type="button"
+              onClick={() => setInsightsOpen((o) => !o)}
+              aria-label="Hiện/ẩn bảng gợi ý & hashtag"
+              title="Khám phá nhanh & Hashtag"
+              className={`hidden xl:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-colors ${
+                insightsOpen
+                  ? "border-brand-pulse/50 bg-brand-pulse/15 text-brand-pulse"
+                  : "vyro-border bg-elevated/60 text-ink-secondary hover:text-ink-primary"
+              }`}
             >
-              <Search className="h-4 w-4" />
-            </Link>
+              <PanelRightOpen className="h-3.5 w-3.5" />
+              <span>Khám phá</span>
+            </button>
             <button
               type="button"
               onClick={() => void loadFeed()}
@@ -277,47 +400,10 @@ export default function FeedPage() {
               <RefreshCw className="h-4 w-4" />
             </button>
           </div>
-        </div>
+        </header>
 
-        {/* Quick Post Composer */}
-        {user && (
-          <form
-            onSubmit={handleQuickPost}
-            className="rounded-3xl border vyro-border bg-surface p-4 space-y-3"
-          >
-            <div className="flex items-center gap-3">
-              <Avatar name={user.display_name} src={user.avatar_url} size="sm" />
-              <input
-                type="text"
-                maxLength={2200}
-                placeholder={`Bạn đang nghĩ gì, ${user.display_name}? Dùng #hashtag...`}
-                value={quickText}
-                onChange={(e) => setQuickText(e.target.value)}
-                className="flex-1 rounded-xl border vyro-border bg-elevated px-3.5 py-2 text-sm text-ink-primary placeholder:text-ink-secondary/60 focus:border-brand-indigo focus:outline-none"
-              />
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <Link
-                href="/create"
-                className="inline-flex items-center gap-1.5 text-xs text-brand-pulse hover:underline"
-              >
-                <PlusCircle className="h-3.5 w-3.5" /> Thêm ảnh / video / nháp
-              </Link>
-              <Button
-                type="submit"
-                size="sm"
-                loading={quickPublishing}
-                disabled={!quickText.trim()}
-              >
-                Đăng nhanh
-              </Button>
-            </div>
-          </form>
-        )}
-
-        {/* Feed Content States */}
         {recMeta && (
-          <div className="rounded-xl border vyro-border bg-surface px-3.5 py-2 text-xs text-ink-secondary flex items-center justify-between">
+          <div className="shrink-0 border-b vyro-border bg-surface/80 px-4 py-1.5 text-[11px] text-ink-secondary flex items-center justify-center">
             <span>
               Two-Tower Ranking:{" "}
               <strong className="text-brand-pulse">
@@ -326,45 +412,61 @@ export default function FeedPage() {
             </span>
           </div>
         )}
+
+        {/* TikTok-style Scrollbar Snap Stage */}
         {loading ? (
-          <div className="space-y-5">
-            <FeedCardSkeleton />
-            <FeedCardSkeleton />
+          <div className="flex-1 flex items-center justify-center p-6">
+            <div className="w-full max-w-[460px]">
+              <FeedCardSkeleton />
+            </div>
           </div>
         ) : error ? (
-          <ErrorState message={error} onRetry={() => void loadFeed()} />
+          <div className="flex-1 flex items-center justify-center p-6">
+            <ErrorState message={error} onRetry={() => void loadFeed()} />
+          </div>
         ) : posts.length === 0 ? (
-          <EmptyState
-            title={
-              tab === "following"
-                ? "Bạn chưa theo dõi nhà sáng tạo nào có bài mới"
-                : "Chưa có bài đăng nào trên bảng tin"
-            }
-            description={
-              user
-                ? "Hãy đăng bài viết đầu tiên hoặc khám phá thêm nội dung nổi bật."
-                : "Đăng nhập để tạo bài viết và theo dõi bạn bè."
-            }
-            action={
-              <div className="flex justify-center gap-3">
-                <Link href={user ? "/create" : "/login"}>
-                  <Button>{user ? "Tạo bài ngay" : "Đăng nhập"}</Button>
-                </Link>
-                <Link href="/explore">
-                  <Button variant="secondary">Khám phá</Button>
-                </Link>
-              </div>
-            }
-          />
+          <div className="flex-1 flex items-center justify-center p-6">
+            <EmptyState
+              title={
+                tab === "following"
+                  ? "Bạn chưa theo dõi nhà sáng tạo nào có bài mới"
+                  : "Chưa có bài đăng nào trên bảng tin"
+              }
+              description={
+                user
+                  ? "Hãy đăng bài viết đầu tiên hoặc khám phá thêm nội dung nổi bật."
+                  : "Đăng nhập để tạo bài viết và theo dõi bạn bè."
+              }
+              action={
+                <div className="flex justify-center gap-3">
+                  <Link href={user ? "/create" : "/login"}>
+                    <Button>{user ? "Tạo bài ngay" : "Đăng nhập"}</Button>
+                  </Link>
+                  <Link href="/explore">
+                    <Button variant="secondary">Khám phá</Button>
+                  </Link>
+                </div>
+              }
+            />
+          </div>
         ) : (
-          <div className="space-y-6">
+          <div
+            ref={scrollContainerRef}
+            className="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-y-contain snap-y snap-mandatory scroll-smooth vyro-scrollbar"
+          >
             {posts.map((post, idx) => (
               <div
                 key={post.id}
+                ref={(el) => {
+                  slideRefs.current[post.id] = el;
+                }}
+                data-post-id={post.id}
                 onMouseEnter={() => setActivePostId(post.id)}
+                className="snap-start snap-always h-full min-h-[500px] w-full flex items-center justify-center px-2 sm:px-6 py-2 sm:py-3"
               >
                 <PostCard
                   post={post}
+                  layout="tiktok"
                   active={(activePostId ?? posts[0]?.id) === post.id || (idx === 0 && !activePostId)}
                   muted={muted}
                   isOwner={user?.id === post.author.id}
@@ -385,7 +487,7 @@ export default function FeedPage() {
             ))}
 
             {hasMore && (
-              <div className="flex justify-center pt-2">
+              <div className="snap-start h-32 flex items-center justify-center">
                 <Button variant="secondary" loading={loadingMore} onClick={() => void loadMore()}>
                   Tải thêm bài viết
                 </Button>
@@ -393,7 +495,101 @@ export default function FeedPage() {
             )}
           </div>
         )}
+
+        {/* Quick Up / Down Floating Glass Capsule & Progress Dots for Desktop */}
+        {posts.length > 1 && (
+          <div className="hidden md:flex flex-col items-center gap-2 fixed bottom-6 right-5 z-20 rounded-2xl border vyro-border vyro-glass p-2 shadow-2xl">
+            <button
+              type="button"
+              aria-label="Video trước"
+              onClick={() => jumpSlide(-1)}
+              disabled={currentSlideIndex <= 0}
+              className="flex h-9 w-9 items-center justify-center rounded-xl bg-elevated/80 text-ink-primary transition-all hover:bg-brand-indigo/25 hover:text-brand-pulse disabled:opacity-35"
+            >
+              <ChevronUp className="h-5 w-5" />
+            </button>
+            <div className="flex flex-col items-center gap-1 py-1">
+              {posts.slice(0, 8).map((p, i) => {
+                const isCurr = i === currentSlideIndex;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    aria-label={`Chuyển đến bài ${i + 1}`}
+                    onClick={() => {
+                      slideRefs.current[p.id]?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "start",
+                      });
+                      setActivePostId(p.id);
+                    }}
+                    className={`rounded-full transition-all ${
+                      isCurr
+                        ? "h-4 w-1.5 bg-gradient-to-b from-brand-indigo to-brand-pulse"
+                        : "h-1.5 w-1.5 bg-ink-secondary/35 hover:bg-ink-secondary/70"
+                    }`}
+                  />
+                );
+              })}
+              <span className="mt-1 font-mono text-[10px] text-ink-secondary">
+                {currentSlideIndex + 1}/{posts.length}
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-label="Video tiếp theo"
+              onClick={() => jumpSlide(1)}
+              disabled={currentSlideIndex >= posts.length - 1}
+              className="flex h-9 w-9 items-center justify-center rounded-xl bg-elevated/80 text-ink-primary transition-all hover:bg-brand-indigo/25 hover:text-brand-pulse disabled:opacity-35"
+            >
+              <ChevronDown className="h-5 w-5" />
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Quick Post Modal */}
+      <Modal
+        open={composerOpen}
+        onClose={() => setComposerOpen(false)}
+        title="Đăng nhanh lên bảng tin"
+        description="Chia sẻ trạng thái nhanh hoặc chuyển sang trình tạo video/ảnh đầy đủ."
+      >
+        <form onSubmit={handleQuickPost} className="space-y-4">
+          <div className="flex items-start gap-3">
+            {user && <Avatar name={user.display_name} src={user.avatar_url} size="sm" />}
+            <textarea
+              rows={3}
+              maxLength={2200}
+              placeholder={`Bạn đang nghĩ gì${user ? `, ${user.display_name}` : ""}? Dùng #hashtag...`}
+              value={quickText}
+              onChange={(e) => setQuickText(e.target.value)}
+              className="flex-1 rounded-xl border vyro-border bg-elevated px-3.5 py-2.5 text-sm text-ink-primary placeholder:text-ink-secondary/60 focus:border-brand-indigo focus:outline-none"
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <Link
+              href="/create"
+              className="inline-flex items-center gap-1.5 text-xs text-brand-pulse hover:underline"
+            >
+              <PlusCircle className="h-3.5 w-3.5" /> Thêm ảnh / video / nháp
+            </Link>
+            <div className="flex gap-2">
+              <Button type="button" variant="ghost" size="sm" onClick={() => setComposerOpen(false)}>
+                Hủy
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                loading={quickPublishing}
+                disabled={!quickText.trim()}
+              >
+                Đăng nhanh
+              </Button>
+            </div>
+          </div>
+        </form>
+      </Modal>
 
       {/* Quick Comments BottomSheet */}
       <BottomSheet

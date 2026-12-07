@@ -209,18 +209,25 @@ export function AppShell({
                   className={cn(
                     "relative flex items-center justify-center lg:justify-between gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-indigo/70",
                     isActive
-                      ? "bg-brand-indigo/15 text-ink-primary"
+                      ? "text-ink-primary"
                       : "text-ink-secondary hover:bg-white/5 hover:text-ink-primary"
                   )}
                 >
-                  <span className="flex items-center gap-3 min-w-0">
+                  {isActive && (
+                    <motion.span
+                      layoutId="desktop-nav-active"
+                      transition={{ type: "spring", stiffness: 420, damping: 34 }}
+                      className="absolute inset-0 rounded-xl bg-gradient-to-r from-brand-indigo/20 via-brand-indigo/12 to-brand-pulse/15 border border-brand-indigo/30 shadow-sm shadow-brand-indigo/15"
+                    />
+                  )}
+                  <span className="relative z-10 flex items-center gap-3 min-w-0">
                     <Icon
-                      className={cn("h-[18px] w-[18px] shrink-0", isActive && "text-brand-pulse")}
+                      className={cn("h-[18px] w-[18px] shrink-0 transition-transform", isActive && "text-brand-pulse scale-110")}
                     />
                     <span className="hidden lg:inline truncate">{item.label}</span>
                   </span>
                   {badgeCount > 0 && (
-                    <span className="hidden lg:inline-flex min-w-[20px] h-5 items-center justify-center rounded-full bg-brand-coral px-1.5 font-mono text-[10px] font-bold text-white">
+                    <span className="relative z-10 hidden lg:inline-flex min-w-[20px] h-5 items-center justify-center rounded-full bg-brand-coral px-1.5 font-mono text-[10px] font-bold text-white">
                       {badgeCount > 99 ? "99+" : badgeCount}
                     </span>
                   )}
@@ -295,8 +302,10 @@ export function AppShell({
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.22 }}
         className={cn(
-          "flex-1 min-w-0",
-          fullHeight ? "h-[calc(100dvh-7.25rem)] md:h-dvh overflow-hidden" : "pb-24 md:pb-6"
+          "min-w-0 w-full",
+          fullHeight
+            ? "h-[calc(100dvh-7.5rem)] md:h-dvh md:flex-1 overflow-hidden"
+            : "flex-1 pb-24 md:pb-6"
         )}
       >
         {children}
