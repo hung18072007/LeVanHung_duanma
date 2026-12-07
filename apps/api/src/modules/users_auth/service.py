@@ -30,8 +30,20 @@ from core_shared.exceptions import (
     UnauthorizedError,
     ValidationAppError,
 )
+from core_shared.logging import request_id_ctx
 from core_shared.models import AuditLog
 from modules.media_pipeline.facade import MediaFacade
+from modules.privacy_security.crypto import (
+    decrypt_totp_secret,
+    summarize_device,
+    verify_totp_code,
+)
+from modules.privacy_security.models import (
+    AccountSecurityEvent,
+    MfaRecoveryCode,
+    MfaSetting,
+    PrivacyAuditLog,
+)
 from modules.users_auth.dependencies import get_role_permissions
 from modules.users_auth.facade import UsersFacade
 from modules.users_auth.models import (
@@ -132,6 +144,75 @@ class UsersAuthService:
             )
         )
 
+    def _record_security_event(
+        self,
+        *,
+        user_id: uuid.UUID,
+        event_type: str,
+        severity: str = "INFO",
+        outcome: str = "SUCCESS",
+        device_info: str | None = None,
+        ip_address: str | None = None,
+        metadata: dict[str, object] | None = None,
+    ) -> None:
+        self._session.add(
+            AccountSecurityEvent(
+                id=generate_uuid7(),
+                user_id=user_id,
+                event_type=event_type,
+                severity=severity,
+                outcome=outcome,
+                device_summary=summarize_device(device_info),
+                ip_address=ip_address,
+                metadata_json=metadata or {},
+            )
+        )
+        self._session.add(
+            PrivacyAuditLog(
+                id=generate_uuid7(),
+                actor_id=user_id,
+                target_id=str(user_id),
+                action=event_type,
+                outcome=outcome,
+                request_id=request_id_ctx.get(),
+                ip_address=ip_address,
+                metadata_json=metadata or {},
+            )
+        )
+
+    async def _verify_mfa_code_for_user(self, user_id: uuid.UUID, raw_code: str) -> bool:
+        mfa_row = (
+            await self._session.execute(select(MfaSetting).where(MfaSetting.user_id == user_id))
+        ).scalar_one_or_none()
+        if mfa_row is None or not mfa_row.is_enabled or not mfa_row.totp_secret_encrypted:
+            return True
+        secret = decrypt_totp_secret(mfa_row.totp_secret_encrypted)
+        now = datetime.now(UTC)
+        if secret and verify_totp_code(secret, raw_code):
+            mfa_row.last_verified_at = now
+            return True
+        # Thử mã khôi phục dùng 1 lần (chuẩn hóa bỏ dấu gạch/khoảng trắng)
+        clean = raw_code.strip().upper().replace(" ", "")
+        candidates = (
+            (
+                await self._session.execute(
+                    select(MfaRecoveryCode).where(
+                        MfaRecoveryCode.user_id == user_id,
+                        MfaRecoveryCode.used_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        code_hash = sha256_hex(clean)
+        for rec in candidates:
+            if secrets.compare_digest(rec.code_hash, code_hash):
+                rec.used_at = now
+                mfa_row.last_verified_at = now
+                return True
+        return False
+
     @staticmethod
     def _to_user_summary(user: User, profile: UserProfile) -> UserSummaryOut:
         return UserSummaryOut(
@@ -152,22 +233,51 @@ class UsersAuthService:
         ip_address: str | None = None,
         family_id: uuid.UUID | None = None,
         remember_me: bool = True,
+        mfa_verified: bool = True,
     ) -> AuthTokenOut:
         settings = get_settings()
-        access_token, expires_in = create_access_token(user_id=user.id, role=user.role)
+        session_id = generate_uuid7()
+        access_token, expires_in = create_access_token(
+            user_id=user.id, role=user.role, session_id=session_id
+        )
         raw_refresh = generate_secure_token(32)
         refresh_hash = sha256_hex(raw_refresh)
         now = datetime.now(UTC)
         expire_days = settings.refresh_token_expire_days if remember_me else 7
+        label = summarize_device(device_info)
+
+        # Kiểm tra đăng nhập thiết bị mới (chỉ ghi event khi đã login trước đó & tạo phiên mới)
+        if family_id is None:
+            prior_same = (
+                await self._session.execute(
+                    select(AuthSession.id)
+                    .where(
+                        AuthSession.user_id == user.id,
+                        AuthSession.device_label == label,
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            is_new_device = user.last_login_at is not None and prior_same is None
+            self._record_security_event(
+                user_id=user.id,
+                event_type="NEW_DEVICE_LOGIN" if is_new_device else "LOGIN",
+                severity="WARNING" if is_new_device else "INFO",
+                device_info=device_info,
+                ip_address=ip_address,
+                metadata={"device_label": label},
+            )
 
         session_row = AuthSession(
-            id=generate_uuid7(),
+            id=session_id,
             user_id=user.id,
             refresh_token_hash=refresh_hash,
             token_family_id=family_id or generate_uuid7(),
             device_info=_summarize_device(device_info),
+            device_label=label,
             user_agent=device_info[:512] if device_info else None,
             ip_address=ip_address,
+            mfa_verified=mfa_verified,
             last_used_at=now,
             expires_at=now + timedelta(days=expire_days),
         )
@@ -442,10 +552,50 @@ class UsersAuthService:
                     message="Tài khoản đang bị tạm khóa.",
                 )
         if user.status == "DEACTIVATED":
-            # Đăng nhập lại tự động kích hoạt lại tài khoản tự vô hiệu hóa
-            user.status = "ACTIVE"
-            user.deactivated_at = None
-            user.deletion_requested_at = None
+            raise ForbiddenError(
+                code="ACCOUNT_DEACTIVATED",
+                message=(
+                    "Tài khoản đang ở trạng thái tạm vô hiệu hóa. "
+                    "Vui lòng kích hoạt lại để đăng nhập."
+                ),
+            )
+
+        # Kiểm tra MFA nếu người dùng đã bật TOTP
+        mfa_row = (
+            await self._session.execute(select(MfaSetting).where(MfaSetting.user_id == user.id))
+        ).scalar_one_or_none()
+        if mfa_row is not None and mfa_row.is_enabled:
+            if not payload.mfa_code:
+                challenge = jwt.encode(
+                    {
+                        "sub": str(user.id),
+                        "purpose": "mfa_challenge",
+                        "remember_me": payload.remember_me,
+                        "exp": int((now + timedelta(minutes=5)).timestamp()),
+                    },
+                    settings.jwt_secret_key,
+                    algorithm=settings.jwt_algorithm,
+                )
+                raise ForbiddenError(
+                    code="MFA_REQUIRED",
+                    message="Tài khoản yêu cầu nhập mã xác thực 2 bước (MFA).",
+                    details={"mfa_required": True, "challenge_token": challenge},
+                )
+            ok_mfa = await self._verify_mfa_code_for_user(user.id, payload.mfa_code)
+            if not ok_mfa:
+                self._record_security_event(
+                    user_id=user.id,
+                    event_type="MFA_CHALLENGE_FAILED",
+                    severity="HIGH",
+                    outcome="FAILED",
+                    device_info=device_info,
+                    ip_address=ip_address,
+                )
+                await self._session.commit()
+                raise UnauthorizedError(
+                    code="INVALID_MFA_CODE",
+                    message="Mã xác thực 2 bước hoặc mã khôi phục không hợp lệ.",
+                )
 
         user.failed_login_attempts = 0
         user.locked_until = None
@@ -653,6 +803,13 @@ class UsersAuthService:
             diff_json={"revoked_sessions": len(sessions)},
             ip_address=ip_address,
         )
+        self._record_security_event(
+            user_id=user.id,
+            event_type="PASSWORD_CHANGED",
+            severity="WARNING",
+            ip_address=ip_address,
+            metadata={"revoked_sessions": len(sessions)},
+        )
         await self._session.commit()
         await event_bus.publish(
             DomainEvent(
@@ -670,6 +827,7 @@ class UsersAuthService:
         user_id: uuid.UUID,
         *,
         current_refresh_token: str | None = None,
+        current_session_id: uuid.UUID | None = None,
     ) -> list[AuthSessionOut]:
         now = datetime.now(UTC)
         current_hash = sha256_hex(current_refresh_token) if current_refresh_token else None
@@ -689,18 +847,21 @@ class UsersAuthService:
             is_active = row.revoked_at is None and _as_utc(row.expires_at) > now
             if not is_active:
                 continue
+            is_curr = (current_session_id is not None and row.id == current_session_id) or (
+                current_hash is not None and row.refresh_token_hash == current_hash
+            )
             result.append(
                 AuthSessionOut(
                     id=row.id,
                     device_info=row.device_info,
+                    device_label=row.device_label or row.device_info,
                     user_agent=row.user_agent,
                     ip_address=row.ip_address,
+                    mfa_verified=row.mfa_verified,
                     created_at=row.created_at,
                     last_used_at=row.last_used_at,
                     expires_at=row.expires_at,
-                    is_current=(
-                        current_hash is not None and row.refresh_token_hash == current_hash
-                    ),
+                    is_current=is_curr,
                     is_active=True,
                 )
             )
@@ -736,12 +897,21 @@ class UsersAuthService:
                 target_id=str(sess_row.id),
                 ip_address=ip_address,
             )
+            self._record_security_event(
+                user_id=user_id,
+                event_type="SESSION_REVOKED",
+                ip_address=ip_address,
+                metadata={"revoked_session_id": str(sess_row.id)},
+            )
             await self._session.commit()
 
     async def get_security_overview(self, user_id: uuid.UUID) -> SecurityOverviewOut:
         now = datetime.now(UTC)
         user = (await self._session.execute(select(User).where(User.id == user_id))).scalar_one()
         active_sessions = await self.list_sessions(user_id)
+        mfa_row = (
+            await self._session.execute(select(MfaSetting).where(MfaSetting.user_id == user_id))
+        ).scalar_one_or_none()
         oauth_rows = (
             (
                 await self._session.execute(
@@ -755,6 +925,7 @@ class UsersAuthService:
             email=user.email,
             email_verified=user.email_verified_at is not None and user.status != "PENDING_VERIFY",
             has_password=user.password_hash is not None,
+            mfa_enabled=bool(mfa_row is not None and mfa_row.is_enabled),
             role=user.role,
             permissions=sorted(get_role_permissions(user.role)),
             active_sessions_count=len([s for s in active_sessions if _as_utc(s.expires_at) > now]),
@@ -848,9 +1019,15 @@ class UsersAuthService:
                 code="OAUTH_NOT_CONFIGURED",
                 message="Google OAuth chưa được cấu hình trên máy chủ.",
             )
-        # Dùng signed short-lived state JWT để không phụ thuộc session cookie giữa các domain
+        # Dùng signed short-lived state JWT kèm purpose rõ ràng
+        if not settings.google_redirect_uri.startswith(("http://", "https://")):
+            raise ValidationAppError(
+                code="INVALID_REDIRECT_URI",
+                message="Redirect URI OAuth không hợp lệ.",
+            )
         state = jwt.encode(
             {
+                "purpose": "oauth_state",
                 "nonce": secrets.token_hex(12),
                 "exp": int((datetime.now(UTC) + timedelta(minutes=10)).timestamp()),
             },
@@ -891,8 +1068,12 @@ class UsersAuthService:
                 message="Google OAuth chưa được cấu hình.",
             )
         try:
-            jwt.decode(state, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
-        except jwt.PyJWTError as exc:
+            state_claims = jwt.decode(
+                state, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm]
+            )
+            if state_claims.get("purpose") != "oauth_state":
+                raise ValueError("Invalid OAuth state purpose")
+        except (jwt.PyJWTError, ValueError) as exc:
             raise ValidationAppError(
                 code="INVALID_OAUTH_STATE",
                 message="Trạng thái OAuth không hợp lệ hoặc đã hết hạn.",
@@ -1163,6 +1344,12 @@ class UsersAuthService:
                 followers_count=target_profile.followers_count,
             )
 
+        if target_privacy.who_can_follow in ("NO_ONE", "NOBODY"):
+            raise ForbiddenError(
+                code="FOLLOW_DISABLED",
+                message="Người dùng này hiện không nhận lượt theo dõi mới.",
+            )
+
         follow_status = "PENDING" if target_privacy.is_private_account else "ACCEPTED"
         self._session.add(
             UserFollow(follower_id=follower_id, following_id=target_id, status=follow_status)
@@ -1291,9 +1478,10 @@ class UsersAuthService:
             raise NotFoundError(code="USER_NOT_FOUND", message="Không tìm thấy người dùng.")
         if await self._facade.is_blocked_pair(viewer_id, target_id):
             raise ForbiddenError(code="USER_BLOCKED", message="Bạn không thể xem thông tin này.")
-        if not await self._facade.can_view_author_posts(viewer_id, target_id):
+        if not await self._facade.can_view_follow_list(viewer_id, target_id, kind="followers"):
             raise ForbiddenError(
-                code="PRIVATE_ACCOUNT", message="Tài khoản này đang ở chế độ riêng tư."
+                code="FOLLOWERS_LIST_PRIVATE",
+                message="Danh sách người theo dõi đang được ẩn.",
             )
 
         blocked = await self._facade.get_blocked_user_ids(viewer_id)
@@ -1333,9 +1521,10 @@ class UsersAuthService:
             raise NotFoundError(code="USER_NOT_FOUND", message="Không tìm thấy người dùng.")
         if await self._facade.is_blocked_pair(viewer_id, target_id):
             raise ForbiddenError(code="USER_BLOCKED", message="Bạn không thể xem thông tin này.")
-        if not await self._facade.can_view_author_posts(viewer_id, target_id):
+        if not await self._facade.can_view_follow_list(viewer_id, target_id, kind="following"):
             raise ForbiddenError(
-                code="PRIVATE_ACCOUNT", message="Tài khoản này đang ở chế độ riêng tư."
+                code="FOLLOWING_LIST_PRIVATE",
+                message="Danh sách đang theo dõi đang được ẩn.",
             )
 
         blocked = await self._facade.get_blocked_user_ids(viewer_id)
@@ -1397,7 +1586,12 @@ class UsersAuthService:
         stmt = (
             select(User, UserProfile)
             .join(UserProfile, User.id == UserProfile.user_id)
-            .where(User.deleted_at.is_(None), User.status == "ACTIVE")
+            .join(UserPrivacySetting, User.id == UserPrivacySetting.user_id)
+            .where(
+                User.deleted_at.is_(None),
+                User.status == "ACTIVE",
+                UserPrivacySetting.allow_profile_discovery.is_(True),
+            )
             .order_by(UserProfile.followers_count.desc(), User.created_at.desc())
             .limit(limit)
         )
@@ -1503,8 +1697,17 @@ class UsersAuthService:
             is_private_account=row.is_private_account,
             who_can_comment=row.who_can_comment,  # type: ignore[arg-type]
             who_can_message=row.who_can_message,  # type: ignore[arg-type]
+            who_can_mention=row.who_can_mention,  # type: ignore[arg-type]
+            who_can_tag=row.who_can_tag,  # type: ignore[arg-type]
+            who_can_follow=row.who_can_follow,  # type: ignore[arg-type]
+            who_can_add_to_group=row.who_can_add_to_group,  # type: ignore[arg-type]
             show_liked_posts=row.show_liked_posts,
             show_online_status=row.show_online_status,
+            show_activity_status=row.show_activity_status,
+            show_followers_list=row.show_followers_list,
+            show_following_list=row.show_following_list,
+            allow_profile_discovery=row.allow_profile_discovery,
+            default_post_visibility=row.default_post_visibility,  # type: ignore[arg-type]
             allow_ai_memory=row.allow_ai_memory,
             allow_personalized_feed=row.allow_personalized_feed,
         )
@@ -1517,9 +1720,33 @@ class UsersAuthService:
                 select(UserPrivacySetting).where(UserPrivacySetting.user_id == user_id)
             )
         ).scalar_one()
-        for field_name, val in payload.model_dump(exclude_none=True).items():
+        updates = payload.model_dump(exclude_none=True)
+        for field_name, val in updates.items():
             setattr(row, field_name, val)
+        if updates:
+            self._session.add(
+                PrivacyAuditLog(
+                    id=generate_uuid7(),
+                    actor_id=user_id,
+                    target_id=str(user_id),
+                    action="PRIVACY_SETTINGS_UPDATED",
+                    outcome="SUCCESS",
+                    request_id=request_id_ctx.get(),
+                    metadata_json={"changed_fields": sorted(updates.keys())},
+                )
+            )
         await self._session.commit()
+        if any(
+            k in updates
+            for k in (
+                "is_private_account",
+                "allow_profile_discovery",
+                "allow_personalized_feed",
+            )
+        ):
+            from modules.discovery_search.cache import search_cache
+
+            await search_cache.invalidate_prefixes("search:", "suggest:", "explore:", "recs:")
         return await self.get_privacy(user_id)
 
     async def deactivate_account(self, user_id: uuid.UUID) -> None:

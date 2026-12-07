@@ -153,12 +153,29 @@ class StorageAdapter:
         bucket: str,
         object_key: str,
         expires_in: int = 300,
+        media_id: str | None = None,
+        variant_type: str | None = None,
     ) -> PresignedUrlResult:
         if self.backend == "s3" and self._s3_client is not None:
             url = self._s3_client.generate_presigned_url(
                 ClientMethod="get_object",
                 Params={"Bucket": bucket, "Key": object_key},
                 ExpiresIn=expires_in,
+            )
+            return PresignedUrlResult(url=url, expires_in=expires_in)
+        if bucket == self.private_bucket and media_id and variant_type:
+            import time
+
+            from modules.privacy_security.crypto import sign_local_media_token
+
+            settings = get_settings()
+            exp_ts = int(time.time()) + expires_in
+            sig = sign_local_media_token(
+                media_id=media_id, variant_type=variant_type, expires_ts=exp_ts
+            )
+            url = (
+                f"{settings.api_base_url.rstrip('/')}{settings.api_prefix}"
+                f"/media/{media_id}/private/{variant_type}?expires={exp_ts}&sig={sig}"
             )
             return PresignedUrlResult(url=url, expires_in=expires_in)
         return PresignedUrlResult(url=self.build_public_cdn_url(object_key), expires_in=expires_in)

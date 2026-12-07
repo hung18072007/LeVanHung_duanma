@@ -92,6 +92,7 @@ class LoginRequest(BaseModel):
     identifier: str = Field(min_length=2, max_length=255)
     password: str = Field(min_length=1, max_length=128)
     remember_me: bool = True
+    mfa_code: str | None = Field(default=None, max_length=16)
 
 
 class RefreshRequest(BaseModel):
@@ -111,8 +112,10 @@ class ChangePasswordRequest(BaseModel):
 class AuthSessionOut(BaseModel):
     id: uuid.UUID
     device_info: str | None = None
+    device_label: str | None = None
     user_agent: str | None = None
     ip_address: str | None = None
+    mfa_verified: bool = True
     created_at: datetime
     last_used_at: datetime | None = None
     expires_at: datetime
@@ -124,6 +127,7 @@ class SecurityOverviewOut(BaseModel):
     email: str
     email_verified: bool
     has_password: bool
+    mfa_enabled: bool = False
     role: str
     permissions: list[str]
     active_sessions_count: int
@@ -221,22 +225,43 @@ class UpdateProfileRequest(BaseModel):
         return v
 
 
+AudienceScope = Literal["EVERYONE", "FOLLOWERS", "FOLLOWING", "MUTUAL", "NO_ONE", "NOBODY"]
+
+
 class PrivacySettingsOut(BaseModel):
     is_private_account: bool
-    who_can_comment: Literal["EVERYONE", "FOLLOWERS", "NO_ONE"]
-    who_can_message: Literal["EVERYONE", "FOLLOWERS", "MUTUAL", "NO_ONE"]
+    who_can_comment: AudienceScope
+    who_can_message: AudienceScope
+    who_can_mention: AudienceScope = "EVERYONE"
+    who_can_tag: AudienceScope = "EVERYONE"
+    who_can_follow: Literal["EVERYONE", "NO_ONE", "NOBODY"] = "EVERYONE"
+    who_can_add_to_group: AudienceScope = "EVERYONE"
     show_liked_posts: bool
     show_online_status: bool
+    show_activity_status: bool = True
+    show_followers_list: bool = True
+    show_following_list: bool = True
+    allow_profile_discovery: bool = True
+    default_post_visibility: Literal["PUBLIC", "FOLLOWERS", "PRIVATE"] = "PUBLIC"
     allow_ai_memory: bool
     allow_personalized_feed: bool
 
 
 class UpdatePrivacySettingsRequest(BaseModel):
     is_private_account: bool | None = None
-    who_can_comment: Literal["EVERYONE", "FOLLOWERS", "NO_ONE"] | None = None
-    who_can_message: Literal["EVERYONE", "FOLLOWERS", "MUTUAL", "NO_ONE"] | None = None
+    who_can_comment: AudienceScope | None = None
+    who_can_message: AudienceScope | None = None
+    who_can_mention: AudienceScope | None = None
+    who_can_tag: AudienceScope | None = None
+    who_can_follow: Literal["EVERYONE", "NO_ONE", "NOBODY"] | None = None
+    who_can_add_to_group: AudienceScope | None = None
     show_liked_posts: bool | None = None
     show_online_status: bool | None = None
+    show_activity_status: bool | None = None
+    show_followers_list: bool | None = None
+    show_following_list: bool | None = None
+    allow_profile_discovery: bool | None = None
+    default_post_visibility: Literal["PUBLIC", "FOLLOWERS", "PRIVATE"] | None = None
     allow_ai_memory: bool | None = None
     allow_personalized_feed: bool | None = None
 

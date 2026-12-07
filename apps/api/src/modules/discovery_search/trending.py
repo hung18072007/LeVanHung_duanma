@@ -216,10 +216,12 @@ class TrendingEngine:
                 await self._session.execute(
                     select(User, UserProfile)
                     .join(UserProfile, User.id == UserProfile.user_id)
+                    .join(UserPrivacySetting, User.id == UserPrivacySetting.user_id)
                     .where(
                         User.id.in_(top_creator_ids),
                         User.deleted_at.is_(None),
                         User.status == "ACTIVE",
+                        UserPrivacySetting.allow_profile_discovery.is_(True),
                     )
                 )
             ).all()

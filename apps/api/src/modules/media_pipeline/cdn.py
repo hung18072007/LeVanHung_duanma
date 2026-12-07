@@ -29,6 +29,7 @@ class CDNDeliveryService:
         fallback_key: str | None = None,
     ) -> DeliveryDescriptor | None:
         key = variant.storage_key if variant is not None else fallback_key
+        v_type = variant.variant_type if variant is not None else "ORIGINAL"
         if asset.visibility == "PRIVATE":
             if not key:
                 return None
@@ -36,11 +37,13 @@ class CDNDeliveryService:
                 bucket=self._storage.private_bucket,
                 object_key=key,
                 expires_in=300,
+                media_id=str(asset.id),
+                variant_type=v_type,
             )
             return DeliveryDescriptor(
                 url=signed.url,
                 cache_control=self.PRIVATE_NO_STORE_CACHE,
-                is_signed=self._storage.backend == "s3",
+                is_signed=True,
                 expires_in=signed.expires_in,
             )
 

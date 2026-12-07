@@ -332,7 +332,13 @@ class DiscoverySearchService:
             select(User, UserProfile, UserPrivacySetting)
             .join(UserProfile, User.id == UserProfile.user_id)
             .join(UserPrivacySetting, User.id == UserPrivacySetting.user_id)
-            .where(User.deleted_at.is_(None), User.status == "ACTIVE")
+            .where(
+                User.deleted_at.is_(None),
+                User.status == "ACTIVE",
+                or_(UserPrivacySetting.allow_profile_discovery.is_(True), User.id == viewer_id)
+                if viewer_id is not None
+                else UserPrivacySetting.allow_profile_discovery.is_(True),
+            )
         )
         if blocked:
             stmt = stmt.where(~User.id.in_(blocked))
@@ -709,7 +715,17 @@ class DiscoverySearchService:
             u_stmt = (
                 select(User, UserProfile)
                 .join(UserProfile, User.id == UserProfile.user_id)
-                .where(User.deleted_at.is_(None), User.status == "ACTIVE")
+                .join(UserPrivacySetting, User.id == UserPrivacySetting.user_id)
+                .where(
+                    User.deleted_at.is_(None),
+                    User.status == "ACTIVE",
+                    or_(
+                        UserPrivacySetting.allow_profile_discovery.is_(True),
+                        User.id == viewer_id,
+                    )
+                    if viewer_id is not None
+                    else UserPrivacySetting.allow_profile_discovery.is_(True),
+                )
             )
             if blocked:
                 u_stmt = u_stmt.where(~User.id.in_(blocked))

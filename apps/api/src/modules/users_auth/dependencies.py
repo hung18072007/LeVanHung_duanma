@@ -11,7 +11,7 @@ from core_shared.auth_crypto import decode_access_token
 from core_shared.database import get_db_session
 from core_shared.exceptions import ForbiddenError, UnauthorizedError
 from modules.trust_safety.policies import expire_due_enforcements
-from modules.users_auth.models import User
+from modules.users_auth.models import AuthSession, User
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -23,9 +23,14 @@ class AuthenticatedUser:
     email: str
     role: str
     status: str
+    session_id: uuid.UUID | None = None
 
 
-async def _load_active_user(session: AsyncSession, user_id: uuid.UUID) -> AuthenticatedUser:
+async def _load_active_user(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    session_id: uuid.UUID | None = None,
+) -> AuthenticatedUser:
     stmt = select(User).where(User.id == user_id, User.deleted_at.is_(None))
     user = (await session.execute(stmt)).scalar_one_or_none()
     if user is None:
@@ -47,12 +52,37 @@ async def _load_active_user(session: AsyncSession, user_id: uuid.UUID) -> Authen
             raise ForbiddenError(code="ACCOUNT_SUSPENDED", message="Tài khoản đang bị tạm khóa.")
     if user.status not in ("ACTIVE", "PENDING_VERIFY"):
         raise UnauthorizedError(code="ACCOUNT_INACTIVE", message="Tài khoản chưa sẵn sàng.")
+    if session_id is not None:
+        sess_row = (
+            await session.execute(
+                select(AuthSession).where(
+                    AuthSession.id == session_id,
+                    AuthSession.user_id == user.id,
+                )
+            )
+        ).scalar_one_or_none()
+        now = datetime.now(UTC)
+        exp = (
+            (
+                sess_row.expires_at
+                if sess_row.expires_at.tzinfo is not None
+                else sess_row.expires_at.replace(tzinfo=UTC)
+            )
+            if sess_row is not None
+            else None
+        )
+        if sess_row is None or sess_row.revoked_at is not None or (exp is not None and exp <= now):
+            raise UnauthorizedError(
+                code="SESSION_REVOKED",
+                message="Phiên đăng nhập đã bị thu hồi hoặc hết hạn.",
+            )
     return AuthenticatedUser(
         id=user.id,
         username=user.username,
         email=user.email,
         role=user.role,
         status=user.status,
+        session_id=session_id,
     )
 
 
@@ -63,7 +93,7 @@ async def get_current_user(
     if credentials is None or not credentials.credentials:
         raise UnauthorizedError()
     claims = decode_access_token(credentials.credentials)
-    user = await _load_active_user(session, claims.user_id)
+    user = await _load_active_user(session, claims.user_id, session_id=claims.session_id)
     if user.status != "ACTIVE":
         raise ForbiddenError(
             code="EMAIL_NOT_VERIFIED",
@@ -80,7 +110,7 @@ async def get_optional_user(
         return None
     try:
         claims = decode_access_token(credentials.credentials)
-        user = await _load_active_user(session, claims.user_id)
+        user = await _load_active_user(session, claims.user_id, session_id=claims.session_id)
         return user if user.status == "ACTIVE" else None
     except Exception:
         return None

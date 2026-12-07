@@ -28,6 +28,11 @@ from modules.messaging.router import router as messaging_router
 from modules.messaging.ws_router import ws_router
 from modules.notifications.handlers import register_notification_handlers
 from modules.notifications.router import router as notifications_router
+from modules.privacy_security.router import (
+    privacy_admin_router,
+    privacy_auth_router,
+    privacy_users_router,
+)
 from modules.recommendations.router import router as recommendations_router
 from modules.social_feed.router import router as feed_router
 from modules.studio.router import router as studio_router
@@ -57,9 +62,22 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     await close_redis()
 
 
+def _validate_production_secrets() -> None:
+    settings = get_settings()
+    if settings.app_env != "production":
+        return
+    if settings.jwt_secret_key.startswith("dev-only") or len(settings.jwt_secret_key) < 32:
+        raise RuntimeError(
+            "Không thể khởi chạy production với JWT_SECRET_KEY mặc định hoặc ngắn hơn 32 ký tự."
+        )
+    if settings.storage_backend == "s3" and settings.s3_secret_key == "vyro_minio_secret_123":
+        raise RuntimeError("Không thể khởi chạy production với S3_SECRET_KEY mặc định.")
+
+
 def create_app() -> FastAPI:
     """App Factory khởi tạo FastAPI Modular Monolith."""
     settings = get_settings()
+    _validate_production_secrets()
 
     app = FastAPI(
         title="VYRO Social Ecosystem API",
@@ -124,9 +142,12 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(system_router, prefix=settings.api_prefix)
     app.include_router(auth_router, prefix=settings.api_prefix)
+    app.include_router(privacy_auth_router, prefix=settings.api_prefix)
     app.include_router(users_media_router, prefix=settings.api_prefix)
     app.include_router(safety_users_router, prefix=settings.api_prefix)
     app.include_router(discovery_users_router, prefix=settings.api_prefix)
+    app.include_router(privacy_users_router, prefix=settings.api_prefix)
+    app.include_router(privacy_admin_router, prefix=settings.api_prefix)
     app.include_router(users_router, prefix=settings.api_prefix)
     app.include_router(safety_router, prefix=settings.api_prefix)
     app.include_router(media_router, prefix=settings.api_prefix)

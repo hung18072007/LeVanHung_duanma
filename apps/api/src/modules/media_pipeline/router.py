@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core_shared.database import get_db_session
-from core_shared.exceptions import NotFoundError
+from core_shared.exceptions import ForbiddenError, NotFoundError
 from core_shared.rate_limit import rate_limiter
 from core_shared.schemas import ApiResponse
 from core_shared.storage import StorageAdapter
@@ -246,9 +246,28 @@ async def get_media_delivery(
 async def serve_private_media(
     media_id: uuid.UUID,
     variant_type: str,
+    expires: int | None = Query(default=None),
+    sig: str | None = Query(default=None),
     current_user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> FileResponse:
+    if expires is not None or sig is not None:
+        from modules.privacy_security.crypto import verify_local_media_token
+
+        if (
+            expires is None
+            or sig is None
+            or not verify_local_media_token(
+                media_id=str(media_id),
+                variant_type=variant_type,
+                expires_ts=expires,
+                signature=sig,
+            )
+        ):
+            raise ForbiddenError(
+                code="INVALID_MEDIA_SIGNATURE",
+                message="Liên kết tải media riêng tư đã hết hạn hoặc không hợp lệ.",
+            )
     storage_key, mime = await MediaPipelineService(session).get_private_variant_key(
         current_user.id, media_id, variant_type
     )

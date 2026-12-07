@@ -117,6 +117,25 @@ class UsersFacade:
             return await self.is_following(viewer_id, author_id)
         return True
 
+    async def _check_audience_rule(
+        self, actor_id: uuid.UUID, target_id: uuid.UUID, rule: str
+    ) -> bool:
+        norm = (rule or "EVERYONE").upper()
+        if norm == "EVERYONE":
+            return True
+        if norm in ("NO_ONE", "NOBODY"):
+            return False
+        if norm == "FOLLOWERS":
+            return await self.is_following(actor_id, target_id)
+        if norm == "FOLLOWING":
+            # Người được mục tiêu theo dõi (target follows actor)
+            return await self.is_following(target_id, actor_id)
+        if norm == "MUTUAL":
+            return await self.is_following(actor_id, target_id) and await self.is_following(
+                target_id, actor_id
+            )
+        return False
+
     async def can_comment_on_author(self, viewer_id: uuid.UUID, author_id: uuid.UUID) -> bool:
         if viewer_id == author_id:
             return True
@@ -127,11 +146,9 @@ class UsersFacade:
                 select(UserPrivacySetting).where(UserPrivacySetting.user_id == author_id)
             )
         ).scalar_one_or_none()
-        if privacy is None or privacy.who_can_comment == "EVERYONE":
+        if privacy is None:
             return True
-        if privacy.who_can_comment == "NO_ONE":
-            return False
-        return await self.is_following(viewer_id, author_id)
+        return await self._check_audience_rule(viewer_id, author_id, privacy.who_can_comment)
 
     async def get_privacy_flags(self, user_id: uuid.UUID) -> tuple[bool, bool]:
         """Trả về (is_private_account, show_liked_posts)."""
@@ -179,17 +196,85 @@ class UsersFacade:
                 select(UserPrivacySetting).where(UserPrivacySetting.user_id == recipient_id)
             )
         ).scalar_one_or_none()
-        if privacy is None or privacy.who_can_message == "EVERYONE":
+        if privacy is None:
             return True
-        if privacy.who_can_message == "NO_ONE":
+        return await self._check_audience_rule(sender_id, recipient_id, privacy.who_can_message)
+
+    async def can_mention_user(self, actor_id: uuid.UUID, target_id: uuid.UUID) -> bool:
+        if actor_id == target_id:
+            return True
+        if await self.is_blocked_pair(actor_id, target_id):
             return False
-        if privacy.who_can_message == "FOLLOWERS":
-            return await self.is_following(sender_id, recipient_id)
-        if privacy.who_can_message == "MUTUAL":
-            return await self.is_following(sender_id, recipient_id) and await self.is_following(
-                recipient_id, sender_id
+        privacy = (
+            await self._session.execute(
+                select(UserPrivacySetting).where(UserPrivacySetting.user_id == target_id)
             )
-        return False
+        ).scalar_one_or_none()
+        if privacy is None:
+            return True
+        return await self._check_audience_rule(actor_id, target_id, privacy.who_can_mention)
+
+    async def can_tag_user(self, actor_id: uuid.UUID, target_id: uuid.UUID) -> bool:
+        if actor_id == target_id:
+            return True
+        if await self.is_blocked_pair(actor_id, target_id):
+            return False
+        privacy = (
+            await self._session.execute(
+                select(UserPrivacySetting).where(UserPrivacySetting.user_id == target_id)
+            )
+        ).scalar_one_or_none()
+        if privacy is None:
+            return True
+        return await self._check_audience_rule(actor_id, target_id, privacy.who_can_tag)
+
+    async def can_add_to_group(self, actor_id: uuid.UUID, target_id: uuid.UUID) -> bool:
+        if actor_id == target_id:
+            return True
+        if await self.is_blocked_pair(actor_id, target_id):
+            return False
+        if await self.is_restricted_for(target_id, actor_id, "messages"):
+            return False
+        privacy = (
+            await self._session.execute(
+                select(UserPrivacySetting).where(UserPrivacySetting.user_id == target_id)
+            )
+        ).scalar_one_or_none()
+        if privacy is None:
+            return True
+        return await self._check_audience_rule(actor_id, target_id, privacy.who_can_add_to_group)
+
+    async def can_view_follow_list(
+        self, viewer_id: uuid.UUID | None, target_id: uuid.UUID, *, kind: str
+    ) -> bool:
+        if viewer_id == target_id:
+            return True
+        if not await self.can_view_author_posts(viewer_id, target_id):
+            return False
+        privacy = (
+            await self._session.execute(
+                select(UserPrivacySetting).where(UserPrivacySetting.user_id == target_id)
+            )
+        ).scalar_one_or_none()
+        if privacy is None:
+            return True
+        return bool(
+            privacy.show_followers_list if kind == "followers" else privacy.show_following_list
+        )
+
+    async def get_non_discoverable_user_ids(self) -> set[uuid.UUID]:
+        rows = (
+            (
+                await self._session.execute(
+                    select(UserPrivacySetting.user_id).where(
+                        UserPrivacySetting.allow_profile_discovery.is_(False)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return set(rows)
 
     async def get_show_online_map(self, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, bool]:
         if not user_ids:

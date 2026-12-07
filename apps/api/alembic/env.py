@@ -16,6 +16,7 @@ from modules.discovery_search import models as discovery_search_models  # noqa: 
 from modules.media_pipeline import models as media_models  # noqa: F401
 from modules.messaging import models as messaging_models  # noqa: F401
 from modules.notifications import models as notif_models  # noqa: F401
+from modules.privacy_security import models as privacy_security_models  # noqa: F401
 from modules.recommendations import models as rec_models  # noqa: F401
 from modules.social_feed import models as feed_models  # noqa: F401
 from modules.studio import models as studio_models  # noqa: F401

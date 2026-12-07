@@ -89,12 +89,13 @@ async def resend_verification(
 ) -> ApiResponse[dict[str, object]]:
     ip = _client_ip(request) or "unknown"
     await rate_limiter.check(f"rl:auth:resend:{ip}", limit=5, window_seconds=900)
+    settings = get_settings()
     resolved_email, dev_otp = await UsersAuthService(session).resend_verification(payload.email)
     return ApiResponse.ok(
         {
             "sent": True,
             "email": resolved_email,
-            "dev_otp_preview": dev_otp,
+            "dev_otp_preview": dev_otp if settings.app_env in ("development", "test") else None,
         }
     )
 
@@ -143,6 +144,12 @@ async def refresh_tokens(
     cookie_refresh: str | None = Cookie(default=None, alias=REFRESH_COOKIE_NAME),
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[AuthTokenOut]:
+    # Chống CSRF cho cookie-only refresh khi browser gửi kèm Origin/Referer khác allowlist
+    origin = request.headers.get("Origin")
+    if origin and origin not in get_settings().allowed_origins:
+        from core_shared.exceptions import ForbiddenError
+
+        raise ForbiddenError(code="CSRF_ORIGIN_DENIED", message="Nguồn yêu cầu không được phép.")
     raw_token = (payload.refresh_token if payload else None) or cookie_refresh or ""
     tokens = await UsersAuthService(session).refresh(
         raw_token,
@@ -340,6 +347,7 @@ async def list_my_sessions(
         await UsersAuthService(session).list_sessions(
             current_user.id,
             current_refresh_token=header_refresh or cookie_refresh,
+            current_session_id=current_user.session_id,
         )
     )
 

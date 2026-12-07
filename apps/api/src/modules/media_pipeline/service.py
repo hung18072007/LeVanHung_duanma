@@ -570,9 +570,6 @@ class MediaPipelineService:
             raise NotFoundError(code="MEDIA_DELIVERY_MISSING", message="Chưa có đường dẫn phát.")
 
         url = desc.url
-        if asset.visibility == "PRIVATE" and self._storage.backend == "local" and primary_variant:
-            prefix = get_settings().api_prefix
-            url = f"{prefix}/media/{asset.id}/private/{primary_variant.variant_type}"
 
         return MediaDeliveryOut(
             media_id=asset.id,

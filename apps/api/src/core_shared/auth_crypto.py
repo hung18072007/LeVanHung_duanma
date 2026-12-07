@@ -55,10 +55,13 @@ class AccessTokenClaims:
     role: str
     jti: str
     token_type: str = "access"
+    session_id: uuid.UUID | None = None
 
 
-def create_access_token(*, user_id: uuid.UUID, role: str) -> tuple[str, int]:
-    """Phát hành JWT Access Token ngắn hạn (mặc định 15 phút) kèm iss, aud, jti."""
+def create_access_token(
+    *, user_id: uuid.UUID, role: str, session_id: uuid.UUID | None = None
+) -> tuple[str, int]:
+    """Phát hành JWT Access Token ngắn hạn (mặc định 15 phút) kèm iss, aud, jti, sid."""
     settings = get_settings()
     ttl_seconds = settings.access_token_expire_minutes * 60
     now = datetime.now(UTC)
@@ -72,6 +75,8 @@ def create_access_token(*, user_id: uuid.UUID, role: str) -> tuple[str, int]:
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=ttl_seconds)).timestamp()),
     }
+    if session_id is not None:
+        payload["sid"] = str(session_id)
     token = jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
     return token, ttl_seconds
 
@@ -91,11 +96,14 @@ def decode_access_token(token: str) -> AccessTokenClaims:
         token_type = str(payload.get("token_type", "access"))
         if token_type != "access":
             raise ValueError("Invalid token_type")
+        raw_sid = payload.get("sid")
+        sid = uuid.UUID(str(raw_sid)) if raw_sid else None
         return AccessTokenClaims(
             user_id=uuid.UUID(str(payload["sub"])),
             role=str(payload["role"]),
             jti=str(payload["jti"]),
             token_type=token_type,
+            session_id=sid,
         )
     except (jwt.PyJWTError, KeyError, ValueError) as exc:
         raise UnauthorizedError(

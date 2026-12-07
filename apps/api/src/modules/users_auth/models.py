@@ -98,8 +98,35 @@ class UserPrivacySetting(Base):
     is_private_account: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     who_can_comment: Mapped[str] = mapped_column(String(20), nullable=False, default="EVERYONE")
     who_can_message: Mapped[str] = mapped_column(String(20), nullable=False, default="EVERYONE")
+    who_can_mention: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="EVERYONE", server_default="EVERYONE"
+    )
+    who_can_tag: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="EVERYONE", server_default="EVERYONE"
+    )
+    who_can_follow: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="EVERYONE", server_default="EVERYONE"
+    )
+    who_can_add_to_group: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="EVERYONE", server_default="EVERYONE"
+    )
     show_liked_posts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     show_online_status: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    show_activity_status: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    show_followers_list: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    show_following_list: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    allow_profile_discovery: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    default_post_visibility: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="PUBLIC", server_default="PUBLIC"
+    )
     allow_ai_memory: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     allow_personalized_feed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     updated_at: Mapped[datetime] = mapped_column(
@@ -147,8 +174,12 @@ class AuthSession(Base):
     refresh_token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     token_family_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     device_info: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    device_label: Mapped[str | None] = mapped_column(String(120), nullable=True)
     user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
     ip_address: Mapped[str | None] = mapped_column(InetType, nullable=True)
+    mfa_verified: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -31,9 +31,12 @@ class UnauthorizedError(AppError):
 
 class ForbiddenError(AppError):
     def __init__(
-        self, code: str = "FORBIDDEN", message: str = "Bạn không có quyền thực hiện thao tác này."
+        self,
+        code: str = "FORBIDDEN",
+        message: str = "Bạn không có quyền thực hiện thao tác này.",
+        details: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(status_code=403, code=code, message=message)
+        super().__init__(status_code=403, code=code, message=message, details=details)
 
 
 class NotFoundError(AppError):

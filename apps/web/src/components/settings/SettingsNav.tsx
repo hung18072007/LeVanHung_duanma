@@ -1,17 +1,28 @@
 "use client";
 
-import { Bell, KeyRound, Laptop, Shield, ShieldCheck, UserCheck } from "lucide-react";
+import {
+  Bell,
+  Database,
+  KeyRound,
+  Laptop,
+  Lock,
+  Shield,
+  ShieldCheck,
+  UserCheck,
+} from "lucide-react";
 import Link from "next/link";
 
 import { cn } from "@/lib/utils";
 
 const ITEMS = [
-  { id: "privacy", label: "Quyền riêng tư", href: "/settings", icon: Shield },
+  { id: "privacy", label: "Quyền riêng tư", href: "/settings/privacy", icon: Shield },
+  { id: "security", label: "Bảo mật & Tài khoản", href: "/settings/security", icon: KeyRound },
+  { id: "mfa", label: "Xác thực 2 bước", href: "/settings/security/mfa", icon: Lock },
+  { id: "sessions", label: "Phiên & Thiết bị", href: "/settings/security/sessions", icon: Laptop },
+  { id: "account", label: "Dữ liệu & Xóa TK", href: "/settings/account", icon: Database },
   { id: "safety", label: "An toàn & Chặn", href: "/settings/safety", icon: ShieldCheck },
   { id: "notifications", label: "Thông báo", href: "/settings/notifications", icon: Bell },
   { id: "profile", label: "Hồ sơ", href: "/settings/profile", icon: UserCheck },
-  { id: "security", label: "Bảo mật & Mật khẩu", href: "/settings/security", icon: KeyRound },
-  { id: "sessions", label: "Phiên đăng nhập", href: "/settings/sessions", icon: Laptop },
 ] as const;
 
 export function SettingsNav({

@@ -168,10 +168,48 @@ async def run_agent_task_job(ctx: dict[str, Any], task_id_str: str, user_role: s
         await engine.dispose()
 
 
-class AIWorkerSettings:
-    """Cấu hình cho vyro-ai-worker (AI Agents, RAG embeddings, Analytics rollups)."""
+async def run_retention_cleanup_job(ctx: dict[str, Any]) -> dict[str, int]:
+    """Task ARQ dọn dẹp dữ liệu hết hạn & xử lý yêu cầu xóa tài khoản quá ân hạn."""
+    from modules.privacy_security.data_lifecycle import DataLifecycleService
 
-    functions = [ping_worker, run_agent_task_job]
+    engine, factory = create_engine_and_sessionmaker()
+    try:
+        async with factory() as session:
+            res = await DataLifecycleService(session).run_retention_cleanup()
+        return {
+            "expired_exports_cleaned": res.expired_exports_cleaned,
+            "expired_tokens_cleaned": res.expired_tokens_cleaned,
+            "expired_email_changes_cleaned": res.expired_email_changes_cleaned,
+            "due_deletions_processed": res.due_deletions_processed,
+        }
+    finally:
+        await engine.dispose()
+
+
+async def run_account_deletion_job(ctx: dict[str, Any], deletion_request_id_str: str) -> str:
+    """Task ARQ thực thi xóa tài khoản vĩnh viễn trên toàn bộ các phân hệ."""
+    from modules.privacy_security.data_lifecycle import DataLifecycleService
+
+    engine, factory = create_engine_and_sessionmaker()
+    try:
+        async with factory() as session:
+            await DataLifecycleService(session).execute_account_deletion(
+                uuid.UUID(deletion_request_id_str)
+            )
+        return "completed"
+    finally:
+        await engine.dispose()
+
+
+class AIWorkerSettings:
+    """Cấu hình cho vyro-ai-worker (AI Agents, RAG embeddings, Privacy Retention)."""
+
+    functions = [
+        ping_worker,
+        run_agent_task_job,
+        run_retention_cleanup_job,
+        run_account_deletion_job,
+    ]
     queue_name = "q:ai"
     max_jobs = 8
     job_timeout = 120

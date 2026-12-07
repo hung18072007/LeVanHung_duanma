@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { apiFetch, type AuthTokenOut } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-store";
+import { reactivateAccount, verifyLoginMfaChallenge } from "@/lib/privacy-security-api";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -21,11 +22,15 @@ export default function LoginPage() {
   const [verifyEmail, setVerifyEmail] = useState("");
   const [otpInput, setOtpInput] = useState("");
   const [devOtp, setDevOtp] = useState<string | null>(null);
+  const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
+  const [needsReactivate, setNeedsReactivate] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setNeedsVerify(false);
+    setNeedsReactivate(false);
     setLoading(true);
     try {
       const res = await apiFetch<AuthTokenOut>("/auth/login", {
@@ -33,6 +38,16 @@ export default function LoginPage() {
         body: JSON.stringify({ identifier, password, remember_me: rememberMe }),
       });
       if (!res.success || !res.data) {
+        if (res.error?.code === "MFA_REQUIRED") {
+          const token = res.error.details?.challenge_token;
+          if (typeof token === "string" && token.length > 0) {
+            setMfaChallengeToken(token);
+            return;
+          }
+        }
+        if (res.error?.code === "ACCOUNT_DEACTIVATED") {
+          setNeedsReactivate(true);
+        }
         if (res.error?.code === "EMAIL_NOT_VERIFIED") {
           setNeedsVerify(true);
           if (identifier.includes("@")) setVerifyEmail(identifier.trim().toLowerCase());
@@ -44,6 +59,44 @@ export default function LoginPage() {
       router.push("/feed");
     } catch {
       setError("Không thể kết nối tới máy chủ VYRO.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaChallengeToken) return;
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await verifyLoginMfaChallenge(mfaChallengeToken, mfaCode.trim());
+      if (!res.success || !res.data) {
+        setError(res.error?.message || "Mã OTP 2 bước hoặc mã khôi phục không đúng.");
+        return;
+      }
+      setAuthSession(res.data);
+      router.push("/feed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleReactivate = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await reactivateAccount({
+        email_or_username: identifier,
+        password,
+        mfa_code: mfaCode.trim() || undefined,
+      });
+      if (!res.success || !res.data) {
+        setError(res.error?.message || "Không thể kích hoạt lại tài khoản.");
+        return;
+      }
+      setAuthSession(res.data);
+      router.push("/feed");
     } finally {
       setLoading(false);
     }
@@ -186,6 +239,61 @@ export default function LoginPage() {
             Đăng nhập
           </Button>
         </form>
+
+        {mfaChallengeToken && (
+          <form
+            onSubmit={handleVerifyMfa}
+            className="mt-4 rounded-2xl border border-brand-indigo/40 bg-brand-indigo/10 p-4 space-y-3 text-xs"
+          >
+            <p className="font-semibold text-ink-primary">
+              Xác thực 2 bước (MFA / TOTP)
+            </p>
+            <p className="text-ink-secondary">
+              Nhập mã 6 chữ số từ ứng dụng Authenticator hoặc mã khôi phục một lần.
+            </p>
+            <Input
+              placeholder="123456 hoặc ABCD-EFGH"
+              value={mfaCode}
+              onChange={(e) => setMfaCode(e.target.value)}
+              required
+            />
+            <div className="flex gap-2">
+              <Button type="submit" size="sm" loading={loading}>
+                Xác nhận đăng nhập
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setMfaChallengeToken(null);
+                  setMfaCode("");
+                }}
+              >
+                Quay lại
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {needsReactivate && (
+          <div className="mt-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2.5 text-xs">
+            <p className="font-semibold text-amber-200">
+              Tài khoản đang ở trạng thái tạm vô hiệu hóa
+            </p>
+            <p className="text-amber-100/80">
+              Bạn có thể kích hoạt lại tài khoản ngay với mật khẩu vừa nhập.
+            </p>
+            <Input
+              placeholder="Mã MFA (nếu tài khoản đã bật 2FA)"
+              value={mfaCode}
+              onChange={(e) => setMfaCode(e.target.value)}
+            />
+            <Button type="button" size="sm" loading={loading} onClick={() => void handleReactivate()}>
+              Kích hoạt lại tài khoản
+            </Button>
+          </div>
+        )}
 
         {needsVerify && (
           <div className="mt-4 rounded-2xl border border-brand-pulse/40 bg-brand-pulse/10 p-4 space-y-3 text-xs">

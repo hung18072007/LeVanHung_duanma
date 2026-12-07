@@ -54,6 +54,7 @@ from modules.users_auth.facade import UsersFacade
 from modules.users_auth.models import User, UserPrivacySetting, UserProfile
 
 HASHTAG_RE = re.compile(r"#([a-zA-Z0-9_\u00C0-\u024F\u1E00-\u1EFF]{1,50})")
+MENTION_RE = re.compile(r"(?<![A-Za-z0-9_])@([a-zA-Z0-9_.]{3,30})")
 
 
 def _encode_cursor(payload: dict[str, object]) -> str:
@@ -330,9 +331,50 @@ class SocialFeedService:
                 tag_row.trend_score += 1.0
             self._session.add(PostHashtag(post_id=post_id, hashtag_id=tag_row.id))
 
+    async def _validate_mentions(self, author_id: uuid.UUID, text: str) -> None:
+        usernames = {m.lower() for m in MENTION_RE.findall(text or "") if m}
+        if not usernames:
+            return
+        rows = (
+            (
+                await self._session.execute(
+                    select(User.id).where(
+                        User.username.in_(list(usernames)),
+                        User.deleted_at.is_(None),
+                        User.status == "ACTIVE",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for target_id in rows:
+            if not await self._users.can_mention_user(author_id, target_id):
+                raise ForbiddenError(
+                    code="MENTION_NOT_ALLOWED",
+                    message="Quyền riêng tư của người dùng không cho phép bạn mention (@) họ.",
+                )
+
     async def create_post(self, author_id: uuid.UUID, payload: CreatePostRequest) -> PostOut:
         limits = await SystemConfigService(self._session).get_public_media_limits()
         caption = payload.caption.strip()
+        await self._validate_mentions(author_id, caption)
+
+        effective_visibility = payload.visibility
+        if "visibility" not in payload.model_fields_set:
+            default_vis = (
+                await self._session.execute(
+                    select(UserPrivacySetting.default_post_visibility).where(
+                        UserPrivacySetting.user_id == author_id
+                    )
+                )
+            ).scalar_one_or_none()
+            if default_vis == "FOLLOWERS":
+                effective_visibility = "FOLLOWERS"
+            elif default_vis == "PRIVATE":
+                effective_visibility = "PRIVATE"
+            elif default_vis == "PUBLIC":
+                effective_visibility = "PUBLIC"
 
         await self._validate_post_media(
             author_id=author_id,
@@ -349,7 +391,7 @@ class SocialFeedService:
             author_id=author_id,
             post_type=payload.post_type,
             caption=caption,
-            visibility=payload.visibility,
+            visibility=effective_visibility,
             status=payload.status,
             allow_comments=payload.allow_comments,
             is_sponsored=payload.is_sponsored,
@@ -375,7 +417,7 @@ class SocialFeedService:
             )
 
         tags = _extract_hashtags(caption, payload.hashtags)
-        is_public_published = is_published and payload.visibility == "PUBLIC"
+        is_public_published = is_published and effective_visibility == "PUBLIC"
         await self._attach_post_hashtags(post.id, tags, is_public_published=is_public_published)
 
         if is_public_published:
@@ -1240,6 +1282,7 @@ class SocialFeedService:
         is_restricted_by_owner = await self._users.is_restricted_for(
             post.author_id, author_id, "comments"
         )
+        await self._validate_mentions(author_id, payload.content.strip())
 
         root_parent_id: uuid.UUID | None = None
         reply_to_user_id: uuid.UUID | None = None
@@ -1488,10 +1531,14 @@ class SocialFeedService:
             u_stmt = (
                 select(User, UserProfile)
                 .join(UserProfile, User.id == UserProfile.user_id)
+                .join(UserPrivacySetting, User.id == UserPrivacySetting.user_id)
                 .where(
                     User.deleted_at.is_(None),
                     User.status == "ACTIVE",
                     or_(User.username.ilike(pattern), UserProfile.display_name.ilike(pattern)),
+                    or_(UserPrivacySetting.allow_profile_discovery.is_(True), User.id == viewer_id)
+                    if viewer_id is not None
+                    else UserPrivacySetting.allow_profile_discovery.is_(True),
                 )
                 .limit(limit)
             )

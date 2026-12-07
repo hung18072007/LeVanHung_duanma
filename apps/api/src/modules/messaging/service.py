@@ -282,6 +282,13 @@ class MessagingService:
                     code="MESSAGING_PRIVACY_RESTRICTED",
                     message="Không thể nhắn tin do cài đặt quyền riêng tư hoặc chặn.",
                 )
+            if payload.conv_type == "GROUP" and not await self._users.can_add_to_group(
+                creator_id, target_id
+            ):
+                raise ForbiddenError(
+                    code="GROUP_ADD_RESTRICTED",
+                    message="Quyền riêng tư của người dùng không cho phép thêm vào nhóm chat.",
+                )
 
         if payload.conv_type == "DIRECT":
             if len(others) != 1:
@@ -476,6 +483,11 @@ class MessagingService:
                 raise ForbiddenError(
                     code="MESSAGING_PRIVACY_RESTRICTED",
                     message="Không thể thêm người dùng do cài đặt quyền riêng tư hoặc chặn.",
+                )
+            if not await self._users.can_add_to_group(actor_id, uid):
+                raise ForbiddenError(
+                    code="GROUP_ADD_RESTRICTED",
+                    message="Quyền riêng tư của người dùng không cho phép thêm vào nhóm chat.",
                 )
             existing_m = (
                 await self._session.execute(
