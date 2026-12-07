@@ -70,6 +70,7 @@ class UserProfile(Base):
     )
     display_name: Mapped[str] = mapped_column(String(60), nullable=False)
     bio: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    creator_category: Mapped[str | None] = mapped_column(String(50), nullable=True)
     website_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
     avatar_media_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)

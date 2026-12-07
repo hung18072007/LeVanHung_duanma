@@ -21,6 +21,7 @@ from modules.ai_agents.router import admin_agents_router
 from modules.ai_agents.router import router as ai_agents_router
 from modules.ai_studio.router import router as ai_router
 from modules.creator_economy.router import router as creator_router
+from modules.discovery_search.router import discovery_router, discovery_users_router
 from modules.media_pipeline.router import router as media_router
 from modules.media_pipeline.router import users_media_router
 from modules.messaging.router import router as messaging_router
@@ -125,6 +126,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router, prefix=settings.api_prefix)
     app.include_router(users_media_router, prefix=settings.api_prefix)
     app.include_router(safety_users_router, prefix=settings.api_prefix)
+    app.include_router(discovery_users_router, prefix=settings.api_prefix)
     app.include_router(users_router, prefix=settings.api_prefix)
     app.include_router(safety_router, prefix=settings.api_prefix)
     app.include_router(media_router, prefix=settings.api_prefix)
@@ -132,6 +134,7 @@ def create_app() -> FastAPI:
     app.include_router(video_projects_router, prefix=settings.api_prefix)
     app.include_router(video_exports_router, prefix=settings.api_prefix)
     app.include_router(feed_router, prefix=settings.api_prefix)
+    app.include_router(discovery_router, prefix=settings.api_prefix)
     app.include_router(recommendations_router, prefix=settings.api_prefix)
     app.include_router(messaging_router, prefix=settings.api_prefix)
     app.include_router(notifications_router, prefix=settings.api_prefix)

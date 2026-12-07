@@ -1060,6 +1060,7 @@ class UsersAuthService:
             full_name=user.full_name,
             display_name=profile.display_name,
             bio=profile.bio,
+            creator_category=profile.creator_category,
             website_url=profile.website_url,
             avatar_url=profile.avatar_url,
             cover_url=profile.cover_url,
@@ -1092,6 +1093,10 @@ class UsersAuthService:
             profile.display_name = payload.display_name.strip()
         if payload.bio is not None:
             profile.bio = payload.bio.strip()
+        if payload.creator_category is not None or "creator_category" in payload.model_fields_set:
+            profile.creator_category = (
+                payload.creator_category.strip() if payload.creator_category else None
+            )
         if payload.website_url is not None or "website_url" in payload.model_fields_set:
             profile.website_url = payload.website_url
 
@@ -1114,6 +1119,9 @@ class UsersAuthService:
             profile.cover_url = media.public_url or media.thumbnail_url
 
         await self._session.commit()
+        from modules.discovery_search.cache import search_cache
+
+        await search_cache.invalidate_prefixes("search:", "suggest:")
         return await self.get_profile(user.username, user.id)
 
     async def follow_user(self, follower_id: uuid.UUID, target_id: uuid.UUID) -> FollowActionOut:
@@ -1448,6 +1456,16 @@ class UsersAuthService:
                 await self._session.delete(f_row)
 
         await self._session.commit()
+        from modules.discovery_search.cache import search_cache
+
+        await search_cache.invalidate_prefixes(
+            f"search:u:{blocker_id}:",
+            f"search:u:{target_id}:",
+            f"suggest:u:{blocker_id}:",
+            f"suggest:u:{target_id}:",
+            "explore:",
+            "trending:",
+        )
         await event_bus.publish(
             DomainEvent(
                 event_name="user.blocked",

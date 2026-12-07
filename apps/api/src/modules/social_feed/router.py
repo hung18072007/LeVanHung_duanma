@@ -17,7 +17,6 @@ from modules.social_feed.schemas import (
     PostViewOut,
     PostViewRequest,
     ReportContentRequest,
-    SearchResultOut,
     ShareLinkOut,
     SharePostRequest,
     UpdateCommentRequest,
@@ -489,24 +488,6 @@ async def pin_comment(
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[CommentOut]:
     return ApiResponse.ok(await SocialFeedService(session).pin_comment(comment_id, current_user.id))
-
-
-@router.get("/search", response_model=ApiResponse[SearchResultOut])
-async def search_all(
-    q: str = Query(min_length=1, max_length=100),
-    type: str = Query(default="all", pattern="^(all|users|posts|hashtags)$"),
-    limit: int = Query(default=15, ge=1, le=50),
-    viewer: AuthenticatedUser | None = Depends(get_optional_user),
-    session: AsyncSession = Depends(get_db_session),
-) -> ApiResponse[SearchResultOut]:
-    return ApiResponse.ok(
-        await SocialFeedService(session).search(
-            q=q,
-            search_type=type,
-            viewer_id=viewer.id if viewer else None,
-            limit=limit,
-        )
-    )
 
 
 @router.get("/hashtags/trending", response_model=ApiResponse[list[HashtagOut]])

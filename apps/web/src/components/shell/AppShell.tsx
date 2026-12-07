@@ -126,7 +126,7 @@ function DefaultRightPanel() {
             {trending.map((t) => (
               <li key={t.tag} className="flex items-center justify-between text-xs">
                 <Link
-                  href={`/explore?tag=${encodeURIComponent(t.tag)}`}
+                  href={`/explore/tags/${encodeURIComponent(t.tag)}`}
                   className="font-medium text-brand-pulse hover:underline"
                 >
                   #{t.display_tag}

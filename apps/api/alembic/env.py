@@ -12,6 +12,7 @@ from modules.admin_panel import models as admin_models  # noqa: F401
 from modules.ai_agents import models as ai_agent_models  # noqa: F401
 from modules.ai_studio import models as ai_models  # noqa: F401
 from modules.creator_economy import models as creator_models  # noqa: F401
+from modules.discovery_search import models as discovery_search_models  # noqa: F401
 from modules.media_pipeline import models as media_models  # noqa: F401
 from modules.messaging import models as messaging_models  # noqa: F401
 from modules.notifications import models as notif_models  # noqa: F401

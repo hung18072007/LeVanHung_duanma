@@ -51,6 +51,7 @@ export interface UserProfileOut {
   full_name?: string | null;
   display_name: string;
   bio: string;
+  creator_category?: string | null;
   website_url?: string | null;
   avatar_url?: string | null;
   cover_url?: string | null;

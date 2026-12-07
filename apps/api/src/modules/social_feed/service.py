@@ -397,6 +397,9 @@ class SocialFeedService:
             await self._users.adjust_posts_count(author_id, 1)
 
         await self._session.commit()
+        from modules.discovery_search.cache import search_cache
+
+        await search_cache.invalidate_prefixes("search:", "suggest:", "explore:", "trending:")
         if is_published:
             await event_bus.publish(
                 DomainEvent(
@@ -515,6 +518,9 @@ class SocialFeedService:
         post.updated_at = datetime.now(UTC)
         post.engagement_score = _compute_engagement_score(post)
         await self._session.commit()
+        from modules.discovery_search.cache import search_cache
+
+        await search_cache.invalidate_prefixes("search:", "suggest:", "explore:", "trending:")
         hydrated = await self._hydrate_posts([post], actor_id)
         return hydrated[0]
 
@@ -539,6 +545,9 @@ class SocialFeedService:
         if was_public:
             await self._users.adjust_posts_count(post.author_id, -1)
         await self._session.commit()
+        from modules.discovery_search.cache import search_cache
+
+        await search_cache.invalidate_prefixes("search:", "suggest:", "explore:", "trending:")
 
     async def list_my_drafts(self, author_id: uuid.UUID, limit: int = 20) -> list[PostOut]:
         rows = (

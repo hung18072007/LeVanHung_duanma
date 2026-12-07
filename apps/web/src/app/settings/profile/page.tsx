@@ -17,6 +17,7 @@ export default function SettingsProfilePage() {
   const [fullName, setFullName] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [bio, setBio] = useState("");
+  const [creatorCategory, setCreatorCategory] = useState("");
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -29,6 +30,7 @@ export default function SettingsProfilePage() {
         setFullName(res.data.full_name || "");
         setDisplayName(res.data.display_name || "");
         setBio(res.data.bio || "");
+        setCreatorCategory(res.data.creator_category || "");
         setWebsiteUrl(res.data.website_url || "");
       }
     });
@@ -46,6 +48,7 @@ export default function SettingsProfilePage() {
           full_name: fullName.trim() || null,
           display_name: displayName.trim(),
           bio: bio.trim(),
+          creator_category: creatorCategory.trim() || null,
           website_url: websiteUrl.trim() || null,
         }),
       });
@@ -128,6 +131,13 @@ export default function SettingsProfilePage() {
               className="w-full rounded-xl border vyro-border bg-surface px-4 py-3 text-sm text-ink-primary placeholder:text-ink-secondary/60 transition-colors focus:border-brand-indigo focus:outline-none focus:ring-2 focus:ring-brand-indigo/25"
             />
           </div>
+          <Input
+            label="Danh mục nhà sáng tạo"
+            value={creatorCategory}
+            onChange={(e) => setCreatorCategory(e.target.value)}
+            maxLength={50}
+            placeholder="VD: AI, Tech, Music, Video Creator"
+          />
           <Input
             label="Liên kết cá nhân"
             value={websiteUrl}

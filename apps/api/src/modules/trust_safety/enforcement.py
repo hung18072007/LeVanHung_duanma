@@ -325,5 +325,8 @@ async def restore_moderated_target(
 
 
 async def publish_events(events: list[DomainEvent]) -> None:
+    from modules.discovery_search.cache import search_cache
+
+    await search_cache.invalidate_prefixes("search:", "suggest:", "explore:", "trending:")
     for ev in events:
         await event_bus.publish(ev)

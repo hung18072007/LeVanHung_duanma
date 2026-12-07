@@ -184,6 +184,7 @@ class UserProfileOut(BaseModel):
     full_name: str | None = None
     display_name: str
     bio: str
+    creator_category: str | None = None
     website_url: str | None
     avatar_url: str | None
     cover_url: str | None
@@ -205,6 +206,7 @@ class UpdateProfileRequest(BaseModel):
     full_name: str | None = Field(default=None, max_length=100)
     display_name: str | None = Field(default=None, min_length=1, max_length=60)
     bio: str | None = Field(default=None, max_length=160)
+    creator_category: str | None = Field(default=None, max_length=50)
     website_url: str | None = Field(default=None, max_length=255)
     avatar_media_id: uuid.UUID | None = None
     cover_media_id: uuid.UUID | None = None
