@@ -201,14 +201,46 @@ async def run_account_deletion_job(ctx: dict[str, Any], deletion_request_id_str:
         await engine.dispose()
 
 
+async def run_analytics_aggregation_job(
+    ctx: dict[str, Any], creator_id_str: str, days: int = 30
+) -> dict[str, Any]:
+    """Task ARQ tổng hợp Creator Analytics theo ngày, giờ & nội dung (idempotent)."""
+    from modules.analytics.aggregation import AnalyticsAggregationService
+
+    engine, factory = create_engine_and_sessionmaker()
+    try:
+        async with factory() as session:
+            job = await AnalyticsAggregationService(session).run_creator_rollup(
+                uuid.UUID(creator_id_str), days=days
+            )
+        return {"job_id": str(job.id), "status": job.status, "records": job.records_processed}
+    finally:
+        await engine.dispose()
+
+
+async def run_platform_analytics_job(ctx: dict[str, Any], days: int = 30) -> dict[str, Any]:
+    """Task ARQ tổng hợp Platform Daily Stats (DAU/WAU/MAU, Volume, Ingestion Errors)."""
+    from modules.analytics.aggregation import AnalyticsAggregationService
+
+    engine, factory = create_engine_and_sessionmaker()
+    try:
+        async with factory() as session:
+            job = await AnalyticsAggregationService(session).run_platform_rollup(days=days)
+        return {"job_id": str(job.id), "status": job.status, "records": job.records_processed}
+    finally:
+        await engine.dispose()
+
+
 class AIWorkerSettings:
-    """Cấu hình cho vyro-ai-worker (AI Agents, RAG embeddings, Privacy Retention)."""
+    """Cấu hình cho vyro-ai-worker (AI Agents, RAG embeddings, Privacy Retention, Analytics)."""
 
     functions = [
         ping_worker,
         run_agent_task_job,
         run_retention_cleanup_job,
         run_account_deletion_job,
+        run_analytics_aggregation_job,
+        run_platform_analytics_job,
     ]
     queue_name = "q:ai"
     max_jobs = 8

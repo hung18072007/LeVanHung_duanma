@@ -438,6 +438,19 @@ class SocialFeedService:
         if is_public_published and post.moderation_status == "APPROVED":
             await self._users.adjust_posts_count(author_id, 1)
 
+        if is_published:
+            from modules.analytics.ingestion import AnalyticsIngestionService
+
+            await AnalyticsIngestionService(self._session).record_internal_event(
+                event_type="CONTENT_PUBLISHED",
+                user_id=author_id,
+                creator_id=author_id,
+                content_id=post.id,
+                surface="CREATOR_HUB",
+                dedup_key=f"pub:{post.id}",
+                metadata={"content_type": post.post_type},
+            )
+
         await self._session.commit()
         from modules.discovery_search.cache import search_cache
 
@@ -586,6 +599,16 @@ class SocialFeedService:
         await self._detach_post_hashtags(post.id, was_public=was_public)
         if was_public:
             await self._users.adjust_posts_count(post.author_id, -1)
+        from modules.analytics.ingestion import AnalyticsIngestionService
+
+        await AnalyticsIngestionService(self._session).record_internal_event(
+            event_type="CONTENT_DELETED",
+            user_id=actor_id,
+            creator_id=post.author_id,
+            content_id=post.id,
+            surface="CREATOR_HUB",
+            dedup_key=f"del:{post.id}",
+        )
         await self._session.commit()
         from modules.discovery_search.cache import search_cache
 

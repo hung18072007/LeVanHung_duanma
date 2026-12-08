@@ -29,11 +29,42 @@ class CreatorDailyStat(Base):
     )
     stat_date: Mapped[date] = mapped_column(Date, primary_key=True)
     views_count: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    impressions_count: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    unique_viewers: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    rewatches_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     watch_time_seconds: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    avg_watch_duration_ms: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    completion_rate: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0.0, server_default="0"
+    )
     likes_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     comments_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     shares_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    saves_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     new_followers: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    followers_lost: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    net_follower_growth: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    profile_visits: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    published_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    returning_viewers: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     estimated_revenue_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

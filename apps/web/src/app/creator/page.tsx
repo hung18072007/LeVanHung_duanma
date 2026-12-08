@@ -16,6 +16,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+import { CreatorNav } from "@/components/creator/CreatorNav";
 import { AppShell } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/Button";
 import { apiFetch } from "@/lib/api-client";
@@ -253,6 +254,12 @@ export default function CreatorDashboardPage() {
               </button>
             ))}
             <Link
+              href="/creator/dashboard"
+              className="rounded-xl border border-brand-indigo/60 bg-brand-indigo/15 px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-brand-indigo/25 flex items-center gap-1"
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-brand-pulse" /> Dashboard Chi tiết
+            </Link>
+            <Link
               href="/ai/studio"
               className="rounded-xl border vyro-border bg-surface px-3 py-1.5 text-xs text-brand-pulse hover:border-brand-indigo flex items-center gap-1"
             >
@@ -260,6 +267,8 @@ export default function CreatorDashboardPage() {
             </Link>
           </div>
         </header>
+
+        <CreatorNav activeTab="hub" />
 
         {notice && (
           <div className="rounded-2xl border border-green-500/40 bg-green-500/10 px-4 py-2.5 text-xs text-green-300">

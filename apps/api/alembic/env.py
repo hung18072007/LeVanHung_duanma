@@ -9,6 +9,7 @@ from core_shared import models  # noqa: F401 - register Phase 0 core models
 from core_shared.config import get_settings
 from core_shared.database import Base
 from modules.admin_panel import models as admin_models  # noqa: F401
+from modules.analytics import models as analytics_models  # noqa: F401
 from modules.ai_agents import models as ai_agent_models  # noqa: F401
 from modules.ai_studio import models as ai_models  # noqa: F401
 from modules.creator_economy import models as creator_models  # noqa: F401

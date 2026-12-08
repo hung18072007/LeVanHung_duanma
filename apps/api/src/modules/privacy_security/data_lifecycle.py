@@ -181,6 +181,16 @@ _DEFAULT_RETENTION_POLICIES: tuple[dict[str, Any], ...] = (
         "deletion_mechanism": "Lưu giữ tối thiểu 5 năm (miễn xóa trực tiếp khi xóa tài khoản)",
         "legal_hold_exempt": True,
     },
+    {
+        "policy_key": "analytics_raw_events",
+        "data_category": "Sự kiện hành vi thô (Analytics Raw Events)",
+        "purpose": "Tổng hợp báo cáo Creator Analytics trước khi gom vào bảng Daily/Hourly",
+        "retention_days": 90,
+        "data_owner": "Data & Analytics",
+        "access_policy": "Chỉ hệ thống tổng hợp; tự ẩn danh khi xóa tài khoản",
+        "deletion_mechanism": "Xóa sự kiện thô quá 90 ngày sau khi đã tổng hợp",
+        "legal_hold_exempt": False,
+    },
 )
 
 
@@ -1324,6 +1334,29 @@ class DataLifecycleService:
         ):
             res = await self._session.execute(stmt)
             feed_affected += int(res.rowcount or 0)  # type: ignore[attr-defined]
+
+        from modules.analytics.models import AnalyticsEvent, AnalyticsExportJob
+
+        an_anon = await self._session.execute(
+            update(AnalyticsEvent)
+            .where(AnalyticsEvent.user_id == user_id)
+            .values(user_id=None, session_id="anonymized")
+        )
+        feed_affected += int(an_anon.rowcount or 0)  # type: ignore[attr-defined]
+        an_exps = (
+            (
+                await self._session.execute(
+                    select(AnalyticsExportJob).where(AnalyticsExportJob.creator_id == user_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for ae in an_exps:
+            if ae.file_key:
+                self._storage.delete_object(self._storage.private_bucket, ae.file_key)
+            ae.status = "DELETED"
+            feed_affected += 1
         await _record_job(
             "SOCIAL_FEED", feed_affected, "Xóa tương tác & ẩn danh bài viết/bình luận"
         )
@@ -1523,6 +1556,32 @@ class DataLifecycleService:
                 self._storage.delete_object(self._storage.private_bucket, er.file_key)
             er.status = "EXPIRED"
             expired_exports_cleaned += 1
+
+        from modules.analytics.models import AnalyticsEvent, AnalyticsExportJob
+
+        an_exp_rows = (
+            (
+                await self._session.execute(
+                    select(AnalyticsExportJob).where(
+                        AnalyticsExportJob.status == "READY",
+                        AnalyticsExportJob.expires_at.is_not(None),
+                        AnalyticsExportJob.expires_at < now,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for aer in an_exp_rows:
+            if aer.file_key:
+                self._storage.delete_object(self._storage.private_bucket, aer.file_key)
+            aer.status = "EXPIRED"
+            expired_exports_cleaned += 1
+
+        raw_cutoff = now - timedelta(days=90)
+        await self._session.execute(
+            delete(AnalyticsEvent).where(AnalyticsEvent.occurred_at < raw_cutoff)
+        )
 
         # 2. Expired Verification & Email Change Tokens
         tok_res = await self._session.execute(

@@ -1,11 +1,13 @@
 "use client";
 
 import {
+  BarChart3,
   Bot,
   Check,
   Coins,
   HardDrive,
   Power,
+  RefreshCw,
   ShieldAlert,
   Sliders,
   Trash2,
@@ -19,6 +21,11 @@ import { ErrorState } from "@/components/feedback/States";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Tabs } from "@/components/ui/Tabs";
+import {
+  AdminPlatformAnalyticsOut,
+  getAdminPlatformAnalytics,
+  triggerAdminPlatformAggregation,
+} from "@/lib/analytics-api";
 import { apiFetch } from "@/lib/api-client";
 
 interface AdminOverview {
@@ -120,9 +127,9 @@ interface AdminPayoutItem {
 }
 
 export default function AdminDashboardPage() {
-  const [activeTab, setActiveTab] = useState<"moderation" | "ai_storage" | "payouts" | "audits">(
-    "moderation"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "moderation" | "analytics" | "ai_storage" | "payouts" | "audits"
+  >("moderation");
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [aiOverview, setAiOverview] = useState<AdminAIOverview | null>(null);
   const [aiUsageStats, setAiUsageStats] = useState<AdminAIUsageStats | null>(null);
@@ -132,11 +139,15 @@ export default function AdminDashboardPage() {
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [configs, setConfigs] = useState<ConfigItem[]>([]);
   const [audits, setAudits] = useState<AuditItem[]>([]);
+  const [platformAnalytics, setPlatformAnalytics] = useState<AdminPlatformAnalyticsOut | null>(
+    null
+  );
+  const [aggregatingAnalytics, setAggregatingAnalytics] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadAdminData = useCallback(async () => {
     setError(null);
-    const [ov, rep, cfg, aud, aiOv, aiUsage, aiHp, stSum, payRes] = await Promise.all([
+    const [ov, rep, cfg, aud, aiOv, aiUsage, aiHp, stSum, payRes, platRes] = await Promise.all([
       apiFetch<AdminOverview>("/admin/stats/overview"),
       apiFetch<ReportItem[]>("/admin/reports?status=OPEN"),
       apiFetch<ConfigItem[]>("/admin/configs"),
@@ -146,6 +157,7 @@ export default function AdminDashboardPage() {
       apiFetch<AdminAIHealth>("/admin/ai/health"),
       apiFetch<AdminStorageSummary>("/admin/storage/summary"),
       apiFetch<AdminPayoutItem[]>("/admin/payouts?status=PENDING"),
+      getAdminPlatformAnalytics(14, false),
     ]);
     if (!ov.success) {
       setError(ov.error?.message || "Bạn cần quyền Moderator/Admin để truy cập.");
@@ -160,7 +172,18 @@ export default function AdminDashboardPage() {
     setReports(rep.data ?? []);
     setConfigs(cfg.data ?? []);
     setAudits(aud.data ?? []);
+    setPlatformAnalytics(platRes.success ? (platRes.data ?? null) : null);
   }, []);
+
+  const handleRunPlatformAggregation = async () => {
+    setAggregatingAnalytics(true);
+    try {
+      await triggerAdminPlatformAggregation(30);
+      await loadAdminData();
+    } finally {
+      setAggregatingAnalytics(false);
+    }
+  };
 
   useEffect(() => {
     void loadAdminData();
@@ -262,6 +285,7 @@ export default function AdminDashboardPage() {
               layoutId="admin-sections-tabs"
               items={[
                 { id: "moderation", label: "Kiểm duyệt", count: reports.length },
+                { id: "analytics", label: "Platform Analytics" },
                 { id: "ai_storage", label: "AI & Storage" },
                 { id: "payouts", label: "Rút tiền & Cấu hình", count: payouts.length },
                 { id: "audits", label: "Audit Logs", count: audits.length },
@@ -477,6 +501,181 @@ export default function AdminDashboardPage() {
                     </div>
                   ))
                 )}
+              </section>
+            )}
+
+            {activeTab === "analytics" && (
+              <section className="space-y-4">
+                <div className="rounded-3xl border vyro-border bg-surface p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-base font-semibold flex items-center gap-2">
+                        <BarChart3 className="h-4 w-4 text-brand-pulse" />
+                        Platform Analytics &amp; Event Pipeline
+                      </h2>
+                      <p className="text-xs text-ink-secondary mt-0.5">
+                        Số liệu DAU/WAU/MAU, sản lượng nội dung, lượt xem hợp lệ, lỗi ingestion và trạng thái job tổng hợp.
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={aggregatingAnalytics}
+                      onClick={() => void handleRunPlatformAggregation()}
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${aggregatingAnalytics ? "animate-spin" : ""}`}
+                      />
+                      {aggregatingAnalytics ? "Đang tổng hợp..." : "Chạy tổng hợp ngay"}
+                    </Button>
+                  </div>
+
+                  {!platformAnalytics ? (
+                    <p className="text-xs text-ink-secondary">
+                      Chưa tải được dữ liệu Platform Analytics hoặc cần quyền Admin Analytics.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                        <div className="rounded-2xl border vyro-border bg-elevated p-3.5">
+                          <p className="text-[11px] text-ink-secondary">DAU / WAU / MAU</p>
+                          <p className="mt-1 font-mono text-base font-bold">
+                            {platformAnalytics.dau} / {platformAnalytics.wau} /{" "}
+                            {platformAnalytics.mau}
+                          </p>
+                        </div>
+                        <div className="rounded-2xl border vyro-border bg-elevated p-3.5">
+                          <p className="text-[11px] text-ink-secondary">Nội dung xuất bản</p>
+                          <p className="mt-1 font-mono text-base font-bold">
+                            {platformAnalytics.published_volume.toLocaleString("vi-VN")}
+                          </p>
+                        </div>
+                        <div className="rounded-2xl border vyro-border bg-elevated p-3.5">
+                          <p className="text-[11px] text-ink-secondary">
+                            Lượt xem / Tương tác
+                          </p>
+                          <p className="mt-1 font-mono text-base font-bold">
+                            {platformAnalytics.views_volume.toLocaleString("vi-VN")} /{" "}
+                            {platformAnalytics.engagement_volume.toLocaleString("vi-VN")}
+                          </p>
+                        </div>
+                        <div className="rounded-2xl border vyro-border bg-elevated p-3.5">
+                          <p className="text-[11px] text-ink-secondary">
+                            Lỗi Ingestion / Job lỗi
+                          </p>
+                          <p className="mt-1 font-mono text-base font-bold text-brand-coral">
+                            {platformAnalytics.ingestion_errors_count} /{" "}
+                            {platformAnalytics.failed_jobs_count}
+                          </p>
+                        </div>
+                      </div>
+
+                      {platformAnalytics.daily_series.length > 0 && (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead>
+                              <tr className="border-b vyro-border text-ink-secondary">
+                                <th className="py-2 pr-3 font-medium">Ngày</th>
+                                <th className="py-2 pr-3 font-medium text-right">DAU</th>
+                                <th className="py-2 pr-3 font-medium text-right">Xuất bản</th>
+                                <th className="py-2 pr-3 font-medium text-right">Hiển thị</th>
+                                <th className="py-2 pr-3 font-medium text-right">Lượt xem</th>
+                                <th className="py-2 pr-3 font-medium text-right">Tương tác</th>
+                                <th className="py-2 font-medium text-right">Lỗi Event</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y vyro-border font-mono">
+                              {platformAnalytics.daily_series.slice(-14).map((row) => (
+                                <tr key={row.stat_date}>
+                                  <td className="py-2 pr-3">{row.stat_date}</td>
+                                  <td className="py-2 pr-3 text-right">{row.dau}</td>
+                                  <td className="py-2 pr-3 text-right">{row.published_count}</td>
+                                  <td className="py-2 pr-3 text-right">
+                                    {row.impressions_count}
+                                  </td>
+                                  <td className="py-2 pr-3 text-right">{row.views_count}</td>
+                                  <td className="py-2 pr-3 text-right">
+                                    {row.engagements_count}
+                                  </td>
+                                  <td className="py-2 text-right text-brand-coral">
+                                    {row.ingestion_errors_count}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      <div className="grid gap-4 md:grid-cols-2">
+                        <div className="rounded-2xl border vyro-border bg-elevated p-4 space-y-2">
+                          <h3 className="text-xs font-semibold text-ink-primary">
+                            Lỗi Event Ingestion gần đây
+                          </h3>
+                          {platformAnalytics.recent_errors.length === 0 ? (
+                            <p className="text-xs text-ink-secondary">
+                              Không có lỗi event ingestion gần đây.
+                            </p>
+                          ) : (
+                            <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                              {platformAnalytics.recent_errors.slice(0, 10).map((err) => (
+                                <div
+                                  key={err.id}
+                                  className="rounded-xl border vyro-border bg-surface px-3 py-2 text-[11px]"
+                                >
+                                  <div className="flex justify-between font-mono">
+                                    <span className="text-brand-coral">{err.error_code}</span>
+                                    <span className="text-ink-secondary">{err.event_type}</span>
+                                  </div>
+                                  <p className="text-ink-secondary mt-0.5">{err.reason}</p>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="rounded-2xl border vyro-border bg-elevated p-4 space-y-2">
+                          <h3 className="text-xs font-semibold text-ink-primary">
+                            Aggregation Jobs gần đây
+                          </h3>
+                          {platformAnalytics.recent_jobs.length === 0 ? (
+                            <p className="text-xs text-ink-secondary">
+                              Chưa có Aggregation Job nào được ghi nhận.
+                            </p>
+                          ) : (
+                            <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                              {platformAnalytics.recent_jobs.slice(0, 10).map((job) => (
+                                <div
+                                  key={job.id}
+                                  className="rounded-xl border vyro-border bg-surface px-3 py-2 text-[11px]"
+                                >
+                                  <div className="flex justify-between font-mono">
+                                    <span className="text-brand-pulse">{job.job_type}</span>
+                                    <span
+                                      className={
+                                        job.status === "FAILED"
+                                          ? "text-brand-coral"
+                                          : "text-green-400"
+                                      }
+                                    >
+                                      {job.status} ({job.attempts}/{job.max_attempts})
+                                    </span>
+                                  </div>
+                                  <p className="text-ink-secondary mt-0.5">
+                                    Scope: {job.scope_key} · Processed: {job.records_processed}
+                                  </p>
+                                  {job.error_message && (
+                                    <p className="text-brand-coral mt-0.5">{job.error_message}</p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
               </section>
             )}
 

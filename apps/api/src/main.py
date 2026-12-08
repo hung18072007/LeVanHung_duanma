@@ -20,6 +20,11 @@ from modules.admin_panel.router import router as admin_router
 from modules.ai_agents.router import admin_agents_router
 from modules.ai_agents.router import router as ai_agents_router
 from modules.ai_studio.router import router as ai_router
+from modules.analytics.router import (
+    admin_analytics_router,
+    analytics_ingest_router,
+    creator_analytics_router,
+)
 from modules.creator_economy.router import router as creator_router
 from modules.discovery_search.router import discovery_router, discovery_users_router
 from modules.media_pipeline.router import router as media_router
@@ -162,6 +167,9 @@ def create_app() -> FastAPI:
     app.include_router(ai_agents_router, prefix=settings.api_prefix)
     app.include_router(ai_router, prefix=settings.api_prefix)
     app.include_router(creator_router, prefix=settings.api_prefix)
+    app.include_router(analytics_ingest_router, prefix=settings.api_prefix)
+    app.include_router(creator_analytics_router, prefix=settings.api_prefix)
+    app.include_router(admin_analytics_router, prefix=settings.api_prefix)
     app.include_router(admin_agents_router, prefix=settings.api_prefix)
     app.include_router(admin_router, prefix=settings.api_prefix)
     app.include_router(ws_router)

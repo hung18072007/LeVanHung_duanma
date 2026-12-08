@@ -1,5 +1,5 @@
 import uuid
-from typing import Literal
+from datetime import date
 
 from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,12 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core_shared.database import get_db_session
 from core_shared.exceptions import ValidationAppError
 from core_shared.schemas import ApiResponse
+from modules.analytics.aggregation import AnalyticsAggregationService, resolve_date_window
+from modules.analytics.schemas import AnalyticsRangeKey, CreatorOverviewResponseOut
+from modules.analytics.service import CreatorAnalyticsQueryService
 from modules.creator_economy.schemas import (
     CommerceOrderOut,
     CommerceProductInput,
     CommerceProductOut,
     CreateCommerceOrderRequest,
-    CreatorAnalyticsOverviewOut,
     GiftReceiptOut,
     PayoutRequestOut,
     PostProductTagOut,
@@ -42,28 +44,42 @@ def _resolve_idempotency_key(header_key: str | None, body_key: str | None) -> st
     return key[:120]
 
 
-@router.get("/creator/analytics/overview", response_model=ApiResponse[CreatorAnalyticsOverviewOut])
+@router.get("/creator/analytics/overview", response_model=ApiResponse[CreatorOverviewResponseOut])
 async def get_creator_analytics_overview(
-    range: Literal["7d", "30d", "90d"] = Query(default="30d"),
+    range: AnalyticsRangeKey = Query(default="30d"),
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+    tz_offset: int = Query(default=0, ge=-720, le=840),
+    refresh: bool = Query(default=False),
     current_user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
-) -> ApiResponse[CreatorAnalyticsOverviewOut]:
-    data = await CreatorEconomyService(session).get_analytics_overview(
-        current_user.id, range_key=range
+) -> ApiResponse[CreatorOverviewResponseOut]:
+    data = await CreatorAnalyticsQueryService(session).get_overview(
+        current_user.id,
+        range_key=range,
+        start_date=start_date,
+        end_date=end_date,
+        tz_offset_minutes=tz_offset,
+        refresh=refresh,
     )
     return ApiResponse.ok(data)
 
 
 @router.post("/creator/analytics/rollup", response_model=ApiResponse[dict[str, int]])
 async def trigger_creator_rollup(
-    days: int = Query(default=30, ge=1, le=90),
+    days: int = Query(default=30, ge=1, le=366),
     current_user: AuthenticatedUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[dict[str, int]]:
-    updated = await CreatorEconomyService(session).rollup_creator_daily_stats(
-        current_user.id, days=days
+    start_dt, end_dt, _, _ = resolve_date_window(
+        range_key="30d" if days == 30 else "custom",
+        start_date=None if days == 30 else date.fromordinal(date.today().toordinal() - days + 1),
+        end_date=None if days == 30 else date.today(),
     )
-    return ApiResponse.ok({"days_updated": updated})
+    job = await AnalyticsAggregationService(session).run_creator_rollup(
+        current_user.id, days=days, start_dt=start_dt, end_dt=end_dt
+    )
+    return ApiResponse.ok({"days_updated": job.records_processed})
 
 
 @router.get("/creator/wallet", response_model=ApiResponse[WalletOut])

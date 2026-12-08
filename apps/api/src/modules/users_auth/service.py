@@ -1234,6 +1234,18 @@ class UsersAuthService:
             if f_row is not None:
                 following_status = f_row
             is_followed_by = await self._facade.is_following(user.id, viewer_id)
+            if viewer_id != user.id and not is_blocked:
+                from modules.analytics.ingestion import AnalyticsIngestionService
+
+                bucket_5m = int(datetime.now(UTC).timestamp()) // 300
+                await AnalyticsIngestionService(self._session).record_internal_event(
+                    event_type="PROFILE_VISIT",
+                    user_id=viewer_id,
+                    creator_id=user.id,
+                    surface="PROFILE",
+                    dedup_key=f"pvisit:{viewer_id}:{user.id}:{bucket_5m}",
+                )
+                await self._session.commit()
 
         return UserProfileOut(
             id=user.id,
@@ -1365,6 +1377,15 @@ class UsersAuthService:
 
         await self._session.commit()
         if follow_status == "ACCEPTED":
+            from modules.analytics.ingestion import AnalyticsIngestionService
+
+            await AnalyticsIngestionService(self._session).record_internal_event(
+                event_type="FOLLOW",
+                user_id=follower_id,
+                creator_id=target_id,
+                surface="PROFILE",
+            )
+            await self._session.commit()
             await event_bus.publish(
                 DomainEvent(
                     event_name="user.followed",
@@ -1403,6 +1424,14 @@ class UsersAuthService:
                     )
                 ).scalar_one()
                 follower_profile.following_count = max(0, follower_profile.following_count - 1)
+                from modules.analytics.ingestion import AnalyticsIngestionService
+
+                await AnalyticsIngestionService(self._session).record_internal_event(
+                    event_type="UNFOLLOW",
+                    user_id=follower_id,
+                    creator_id=target_id,
+                    surface="PROFILE",
+                )
             await self._session.commit()
 
         return FollowActionOut(
